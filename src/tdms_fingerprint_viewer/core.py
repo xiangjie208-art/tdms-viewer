@@ -208,6 +208,23 @@ def trace_statistics(values: np.ndarray):
     }
 
 
+def estimate_trace_noise(values: np.ndarray) -> tuple[float, float] | None:
+    """Return the median baseline and MAD-based noise in the native signal unit."""
+    samples = np.asarray(values, dtype=float)
+    finite = samples[np.isfinite(samples)]
+    if finite.size < 3:
+        return None
+    # Work in-place on the finite copy to limit memory use on long traces.
+    with np.errstate(over="ignore", invalid="ignore"):
+        baseline = float(np.median(finite, overwrite_input=True))
+        np.subtract(finite, baseline, out=finite)
+        np.abs(finite, out=finite)
+        noise = 1.4826 * float(np.median(finite, overwrite_input=True))
+    if not np.isfinite(baseline) or not np.isfinite(noise) or noise <= 0:
+        return None
+    return baseline, noise
+
+
 def common_log_reference(spectra: list[tuple[np.ndarray, np.ndarray]], bins: int = 1800):
     positive_starts = [f[f > 0][0] for f, _ in spectra if np.any(f > 0)]
     maximums = [f[-1] for f, _ in spectra]

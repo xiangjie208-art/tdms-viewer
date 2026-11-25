@@ -24,7 +24,7 @@ from PySide6.QtWidgets import (
 
 from .core import (
     common_log_reference, compute_spectrum, discover_tdms, display_spectrum,
-    dominant_peaks, load_trace, minmax_envelope, trace_statistics,
+    dominant_peaks, estimate_trace_noise, load_trace, minmax_envelope, trace_statistics,
 )
 from .exporting import (
     DEFAULT_EXPORT_OPTIONS, region_export_basename, unique_export_basename,
@@ -261,9 +261,14 @@ class LoadWorker(QRunnable):
     def run(self):
         try:
             values, selected, channels = load_trace(self.path, self.channel_key)
+            try:
+                trace_noise = estimate_trace_noise(values)
+            except MemoryError:
+                trace_noise = None
             safe_emit(self.signals.result, {
                 "token": self.token, "path": self.path, "values": values,
                 "selected": selected, "channels": channels,
+                "trace_noise": trace_noise,
             })
         except Exception:
             safe_emit(self.signals.error, {
@@ -374,6 +379,9 @@ class MainWindow(QMainWindow):
         self.current_channels = []
         self.unreadable_files = {}
         self.current_stats = {}
+        self.trace_noise = None
+        self.snr_lines = []
+        self.snr_plot_items = []
         self.current_indices = (0, 0)
         self.last_spectrum = None
         self.frequency_min_hz, self.frequency_max_hz = 0.0, 1000.0
@@ -523,6 +531,7 @@ class MainWindow(QMainWindow):
         self.duration_time_spin.editingFinished.connect(lambda: self.apply_time_input("duration"))
         time_form.addRow("起点", self.start_time_spin); time_form.addRow("终点", self.end_time_spin); time_form.addRow("窗口宽度", self.duration_time_spin)
         layout.addWidget(time_group)
+        layout.addWidget(self._build_snr_controls())
 
         settings_group = QGroupBox("查看与频谱参数"); settings_form = QFormLayout(settings_group)
         self.channel_combo = QComboBox(); self.channel_combo.currentIndexChanged.connect(self.on_channel_changed); settings_form.addRow("数据通道", self.channel_combo)
@@ -580,6 +589,39 @@ class MainWindow(QMainWindow):
         export_row.addWidget(self.export_csv_button); export_row.addWidget(self.export_image_button); export_row.addWidget(self.export_combined_button); layout.addLayout(export_row)
         self.peaks_label = QLabel("主要峰：尚未计算"); self.peaks_label.setWordWrap(True); self.peaks_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
         layout.addWidget(self.peaks_label); return tab
+
+    def _build_snr_controls(self):
+        group = QGroupBox("信噪比阈值线")
+        form = QFormLayout(group)
+        presets = QWidget()
+        row = QHBoxLayout(presets)
+        row.setContentsMargins(0, 0, 0, 0)
+        self.snr_3_check = QCheckBox("3× SNR")
+        self.snr_5_check = QCheckBox("5× SNR")
+        row.addWidget(self.snr_3_check)
+        row.addWidget(self.snr_5_check)
+        row.addStretch(1)
+        form.addRow(presets)
+        self.snr_custom_check = QCheckBox("自定义")
+        self.snr_multiplier_spin = QDoubleSpinBox()
+        self.snr_multiplier_spin.setDecimals(2)
+        self.snr_multiplier_spin.setRange(0.01, 1000.0)
+        self.snr_multiplier_spin.setValue(7.0)
+        self.snr_multiplier_spin.setSingleStep(0.5)
+        self.snr_multiplier_spin.setSuffix("× SNR")
+        self.snr_multiplier_spin.setAccessibleName("自定义信噪比倍率")
+        self.snr_multiplier_spin.setKeyboardTracking(False)
+        self.snr_multiplier_spin.setEnabled(False)
+        form.addRow(self.snr_custom_check, self.snr_multiplier_spin)
+        self.snr_info_label = QLabel()
+        self.snr_info_label.setWordWrap(True)
+        self.snr_info_label.hide()
+        form.addRow(self.snr_info_label)
+        group.setToolTip("阈值 = 基线 + 倍率 × 噪声 σ。基线和 σ 由当前完整通道的有效样本估计。")
+        for control in (self.snr_3_check, self.snr_5_check, self.snr_custom_check):
+            control.toggled.connect(self.on_snr_controls_changed)
+        self.snr_multiplier_spin.valueChanged.connect(self.on_snr_controls_changed)
+        return group
 
     def _build_screening_tab(self):
         tab = QWidget(); layout = QVBoxLayout(tab)
@@ -766,8 +808,20 @@ class MainWindow(QMainWindow):
         for control, key, fallback in (
             (self.log_x_check, "log_x", False), (self.log_y_check, "log_y", False),
             (self.blank_overlay_check, "blank_overlay", True),
+            (self.snr_3_check, "snr_3", False), (self.snr_5_check, "snr_5", False),
+            (self.snr_custom_check, "snr_custom", False),
         ):
             control.blockSignals(True); control.setChecked(bool(processing.get(key, fallback))); control.blockSignals(False)
+        try:
+            multiplier = float(processing.get("snr_multiplier", 7.0))
+            if not np.isfinite(multiplier):
+                multiplier = 7.0
+        except (TypeError, ValueError):
+            multiplier = 7.0
+        self.snr_multiplier_spin.blockSignals(True)
+        self.snr_multiplier_spin.setValue(multiplier)
+        self.snr_multiplier_spin.blockSignals(False)
+        self.snr_multiplier_spin.setEnabled(self.snr_custom_check.isChecked())
         try:
             minimum = float(processing.get("frequency_min_hz", 0))
             maximum = float(processing.get("frequency_max_hz", 1000))
@@ -799,8 +853,10 @@ class MainWindow(QMainWindow):
         self.load_token += 1
         self.cache.clear(); self.blank_reference = None; self.unreadable_files = {}
         self.current_path = None; self.current_values = None; self.current_channel = None; self.current_channels = []
+        self.trace_noise = None
         self.current_indices = (0, 0); self.current_stats = {}; self.last_spectrum = None
         self.overview_curve.setData([], []); self.detail_curve.setData([], [])
+        self.update_snr_lines()
         self.spectrum_plot.getPlotItem().clear(); self.peaks_label.setText("主要峰：尚未计算")
         self.file_list.blockSignals(True); self.file_list.clear()
         for path in files:
@@ -943,6 +999,7 @@ class MainWindow(QMainWindow):
         if result["token"] != self.load_token: return
         self.current_path = Path(result["path"]); self.current_values = result["values"]
         self.current_channel = result["selected"]; self.current_channels = result["channels"]
+        self.trace_noise = result.get("trace_noise")
         self.cluster_panel.loaded()
         if self.session is not None:
             processing = self.session.setdefault("processing", {})
@@ -974,11 +1031,74 @@ class MainWindow(QMainWindow):
         self.load_current_mark()
         self.overview_plot.setXRange(0, duration, padding=0); self.set_busy(False, f"已载入 {self.current_path.name} — {len(self.current_values):,} 点")
         self.on_region_changed()
+        self.update_snr_lines()
 
     def on_channel_changed(self, index):
         if index >= 0 and self.current_path and self.current_channel:
             key = self.channel_combo.currentData()
             if key and key != self.current_channel.key: self.load_current_file(self.current_path, key)
+
+    def on_snr_controls_changed(self, _value):
+        self.snr_multiplier_spin.setEnabled(self.snr_custom_check.isChecked())
+        self.update_snr_lines()
+        self.schedule_session_save()
+
+    def update_snr_lines(self):
+        choices = (
+            (self.snr_3_check, 3.0, "#D28A19"),
+            (self.snr_5_check, 5.0, "#11968D"),
+            (self.snr_custom_check, self.snr_multiplier_spin.value(), "#A56BD0"),
+        )
+        enabled = {}
+        for control, multiplier, color in choices:
+            if control.isChecked():
+                enabled.setdefault(multiplier, color)
+        for plot, item in self.snr_plot_items:
+            plot.removeItem(item)
+        self.snr_plot_items.clear()
+        self.snr_lines.clear()
+        self.snr_info_label.setVisible(bool(enabled))
+        if not enabled:
+            return
+        if self.current_values is None:
+            self.snr_info_label.setText("等待载入信号")
+            return
+        if self.trace_noise is None:
+            self.snr_info_label.setText("当前通道无法估计有效噪声")
+            return
+
+        baseline, sigma = self.trace_noise
+        unit = self.current_channel.unit
+        self.snr_info_label.setText(f"基线 {baseline:.6g} {unit}\n噪声 σ {sigma:.6g} {unit}")
+        for multiplier, color in sorted(enabled.items()):
+            level = baseline + multiplier * sigma
+            if np.isfinite(level):
+                self.snr_lines.append((level, f"{multiplier:g}× SNR", color))
+        if not self.snr_lines:
+            self.snr_info_label.setText("阈值超出有效数值范围")
+            return
+
+        for plot in (self.overview_plot, self.detail_plot):
+            for index, (level, label, color) in enumerate(self.snr_lines):
+                line = pg.InfiniteLine(
+                    pos=level, angle=0, pen=pg.mkPen(color, width=1.35, style=Qt.DashLine),
+                    label=label, labelOpts={"position": (index + 1) / (len(self.snr_lines) + 1), "color": color},
+                )
+                line.setToolTip(f"{label} = {level:.6g} {unit}")
+                line.setZValue(5)
+                plot.addItem(line)
+                self.snr_plot_items.append((plot, line))
+            view = plot.getViewBox()
+            if view.autoRangeEnabled()[1]:
+                view.updateAutoRange()
+            else:
+                low, high = view.viewRange()[1]
+                first_level, last_level = self.snr_lines[0][0], self.snr_lines[-1][0]
+                if first_level <= low or last_level >= high:
+                    padding = (max(high, last_level) - min(low, first_level)) * 0.05
+                    bottom = first_level - padding if first_level <= low else low
+                    top = last_level + padding if last_level >= high else high
+                    plot.setYRange(bottom, top, padding=0)
 
     def set_detail_mode(self, mode):
         self.detail_view_box.set_interaction_mode(mode)
@@ -1021,6 +1141,9 @@ class MainWindow(QMainWindow):
         if not len(values):
             return None
         low, high = float(values.min()), float(values.max())
+        if self.snr_lines:
+            low = min(low, self.snr_lines[0][0])
+            high = max(high, self.snr_lines[-1][0])
         span = high - low
         # Flat traces still need a finite, useful display range, including zero signals.
         if span == 0:
@@ -1312,7 +1435,8 @@ class MainWindow(QMainWindow):
         unit = getattr(self.current_channel, "unit", "")
         label = "Current" if unit in ("A", "mA", "uA", "µA", "μA", "nA", "pA") else "Signal"
         return figure_pixmap(self.overview_plot if kind == "overview" else self.detail_plot,
-                             xlabel="Time (s)", ylabel=f"{label} ({unit})" if unit else label)
+                             xlabel="Time (s)", ylabel=f"{label} ({unit})" if unit else label,
+                             threshold_lines=self.snr_lines)
 
     def combined_plot_pixmap(self, region=None):
         if region is None:
@@ -1626,6 +1750,8 @@ class MainWindow(QMainWindow):
             "log_x": self.log_x_check.isChecked(), "log_y": self.log_y_check.isChecked(),
             "frequency_min_hz": self.frequency_min_hz, "frequency_max_hz": self.frequency_max_hz,
             "blank_overlay": self.blank_overlay_check.isChecked(),
+            "snr_3": self.snr_3_check.isChecked(), "snr_5": self.snr_5_check.isChecked(),
+            "snr_custom": self.snr_custom_check.isChecked(), "snr_multiplier": self.snr_multiplier_spin.value(),
         })
 
     def processed_file_count(self):
