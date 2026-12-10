@@ -2,14 +2,15 @@
 
 All notable changes are documented here. This project follows semantic versioning.
 
-## [Unreleased]
+## [2.14.0] - 2026-12-11
 
-- Redesigned the interface with a unified theme (`theme.py`): cool-neutral chrome, card panels, monochrome controls and a single amber accent matching the overview selection; restyled inputs, tables, lists, scroll bars, tooltips and the status bar.
-- Added responsive motion: a gliding tab indicator with page cross-fade, fade-in for the main window and dialogs, a fade when the configuration panel is re-expanded, and short toast confirmations for saves, validity marks and exports.
-- Re-tuned file-tag colours for legibility on light surfaces and harmonised the 25-band analysis plots with the new palette.
-- Sped up spectra with multithreaded SciPy FFTs, batched Welch segments and `reduceat`-based spectrum binning; selection statistics are now computed only when a region is saved.
-- Cached file keys so autosave and status refreshes no longer resolve every file path on each selection change, and stopped registering the system YaHei font file at start-up.
-- Wrote CSV exports in bulk and reused a loaded trace across consecutive regions from the same file.
+- Redesigned the workspace into a full-height sliding left sidebar + right signal canvas (defaulting to a 1:1 overview/detail split with the spectrum panel hidden until needed, plus one-click Signal Focus mode and smooth sidebar slide animation).
+- Unified light and dark themes with a lab-paper & deep-teal palette, flat hairline-divided sidebar groups, TFA-style segmented controls, top-right circular radial theme transition, and publication-grade 4-sided enclosed plot axes with `Current (nA)` scaling and black daylight waveforms.
+- Added configurable instrument calibration profiles (presets, custom `V -> pA` gain, JSON import/export) replacing hardcoded `1 V = 1000 pA` calibration.
+- Added an empty-state welcome view with recent folders, drag-and-drop folder/TDMS/session opening, hidden idle progress bar, and left double-click auto-fit on all plots.
+- Added full live Chinese / English (`zh_CN` / `en_US`) UI switching across all tabs, controls, dialogs, and plots.
+- Added optional Authenticode code-signing hooks to the Windows build script and GitHub Actions release workflow.
+- Added SNR threshold previews, 25-band analysis dialog, faster multithreaded SciPy FFT/Welch computation, cached file keys, and bulk CSV exports.
 
 ## [2.13.0] - 2026-10-20
 
