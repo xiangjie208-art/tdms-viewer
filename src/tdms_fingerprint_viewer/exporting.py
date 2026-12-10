@@ -5,7 +5,34 @@ import json
 from pathlib import Path
 import re
 
+import numpy as np
+
 from .core import load_trace
+
+
+def _signal_rows(display_name, channel, region, values, start, end):
+    """CSV rows for one region; identical values to per-index formatting, built in bulk."""
+    times = (np.arange(start, end, dtype=np.float64) * channel.dt).tolist()
+    samples = np.asarray(values[start:end], dtype=np.float64).tolist()
+    prefix = (display_name, channel.key, region.get("start_s", ""), region.get("end_s", ""), region.get("note", ""))
+    unit = channel.unit
+    return ((*prefix, time, sample, unit) for time, sample in zip(times, samples))
+
+
+class _TraceCache:
+    """Remember the last loaded trace so consecutive regions from one file load it once."""
+
+    def __init__(self):
+        self.key = None
+        self.value = None
+
+    def load(self, source, channel_key):
+        key = (str(source), channel_key)
+        if key != self.key:
+            self.key, self.value = None, None
+            self.value = load_trace(source, channel_key)
+            self.key = key
+        return self.value
 
 
 FEATURE_COLUMNS = [
@@ -106,6 +133,7 @@ def write_feature_csv(path: Path, regions: list[dict]) -> None:
 def write_it_raw_csv(path: Path, regions: list[dict], data_folder: Path) -> tuple[int, list[str]]:
     row_count = 0
     warnings = []
+    traces = _TraceCache()
     with path.open("w", newline="", encoding="utf-8-sig") as handle:
         writer = csv.writer(handle)
         writer.writerow(IT_COLUMNS)
@@ -116,7 +144,7 @@ def write_it_raw_csv(path: Path, regions: list[dict], data_folder: Path) -> tupl
                 warnings.append(f"找不到原始文件：{display_name}")
                 continue
             try:
-                values, channel, _ = load_trace(source, region.get("channel") or None)
+                values, channel, _ = traces.load(source, region.get("channel") or None)
             except Exception as exc:
                 warnings.append(f"无法读取 {display_name}：{exc}")
                 continue
@@ -125,13 +153,7 @@ def write_it_raw_csv(path: Path, regions: list[dict], data_folder: Path) -> tupl
                 warnings.append(f"找不到原通道：{display_name} / {requested_channel}")
                 continue
             start, end = region_sample_bounds(region, channel.dt, len(values))
-            for index in range(start, end):
-                writer.writerow([
-                    display_name, channel.key,
-                    region.get("start_s", ""), region.get("end_s", ""),
-                    region.get("note", ""), index * channel.dt,
-                    float(values[index]), channel.unit,
-                ])
+            writer.writerows(_signal_rows(display_name, channel, region, values, start, end))
             row_count += end - start
     return row_count, warnings
 
@@ -144,6 +166,7 @@ def write_individual_signal_csvs(
     warnings = []
     folder.mkdir(parents=True, exist_ok=True)
     used_names = set()
+    traces = _TraceCache()
     for region in regions:
         source = resolve_region_file(region, data_folder)
         display_name = region.get("file_name") or Path(region.get("file", "")).name
@@ -151,7 +174,7 @@ def write_individual_signal_csvs(
             warnings.append(f"找不到原始文件：{display_name}")
             continue
         try:
-            values, channel, _ = load_trace(source, region.get("channel") or None)
+            values, channel, _ = traces.load(source, region.get("channel") or None)
         except Exception as exc:
             warnings.append(f"无法读取 {display_name}：{exc}")
             continue
@@ -171,13 +194,7 @@ def write_individual_signal_csvs(
         with path.open("w", newline="", encoding="utf-8-sig") as handle:
             writer = csv.writer(handle)
             writer.writerow(IT_COLUMNS)
-            for index in range(start, end):
-                writer.writerow([
-                    display_name, channel.key,
-                    region.get("start_s", ""), region.get("end_s", ""),
-                    region.get("note", ""), index * channel.dt,
-                    float(values[index]), channel.unit,
-                ])
+            writer.writerows(_signal_rows(display_name, channel, region, values, start, end))
         file_count += 1
         row_count += end - start
     return file_count, row_count, warnings

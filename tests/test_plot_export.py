@@ -31,7 +31,7 @@ def test_export_is_white_fixed_size_and_keeps_interactive_style(tmp_path, monkey
     assert pixmap.height() == 894
     assert pixmap.toImage().pixelColor(0, 0).name() == "#ffffff"
     assert window.detail_plot.getViewBox().viewRange() == original
-    assert window.plot_theme["background"] == "#05070A"
+    assert window.plot_theme["background"] == "#0D1110"
     window.close(); app.processEvents()
 
 

@@ -7,6 +7,32 @@ import re
 import numpy as np
 from nptdms import TdmsFile
 
+try:  # SciPy's pocketfft is multithreaded and noticeably faster for long selections.
+    from scipy import fft as _fft
+
+    def _rfft(values, axis=-1):
+        return _fft.rfft(values, axis=axis, workers=-1)
+except ImportError:  # pragma: no cover - SciPy is a declared dependency
+    def _rfft(values, axis=-1):
+        return np.fft.rfft(values, axis=axis)
+
+
+def _binned_maximum(indices, values, bins):
+    """Per-bin maximum (``-inf`` for empty bins).
+
+    Frequencies are sorted, so bin indices are non-decreasing and a single
+    ``maximum.reduceat`` replaces the much slower unbuffered ``maximum.at``.
+    """
+    result = np.full(bins, -np.inf)
+    if not len(indices):
+        return result
+    if len(indices) > 1 and np.any(indices[1:] < indices[:-1]):
+        np.maximum.at(result, indices, values)
+        return result
+    starts = np.flatnonzero(np.r_[True, indices[1:] != indices[:-1]])
+    result[indices[starts]] = np.maximum.reduceat(values, starts)
+    return result
+
 
 @dataclass(frozen=True)
 class ChannelInfo:
@@ -105,7 +131,7 @@ def window_values(name: str, n: int):
         return np.hamming(n)
     if name == "Blackman":
         return np.blackman(n)
-    if name == "矩形窗":
+    if name in ("矩形窗", "Rectangular"):
         return np.ones(n)
     return np.hanning(n)
 
@@ -115,7 +141,7 @@ def amplitude_spectrum(values: np.ndarray, dt: float, window_name: str = "Hann")
         raise ValueError("选中区间的数据点太少，无法计算频谱")
     centered = np.asarray(values, dtype=np.float64) - float(np.mean(values))
     window = window_values(window_name, len(centered))
-    transformed = np.fft.rfft(centered * window)
+    transformed = _rfft(centered * window)
     frequency = np.fft.rfftfreq(len(centered), dt)
     amplitude = np.abs(transformed) * 2.0 / max(float(window.sum()), np.finfo(float).eps)
     amplitude[0] *= 0.5
@@ -137,15 +163,22 @@ def welch_psd(values: np.ndarray, dt: float, window_name: str = "Hann", nperseg:
         starts = starts[np.linspace(0, len(starts) - 1, 64).astype(int)]
     window = window_values(window_name, nperseg)
     scale = (1.0 / dt) * float(np.sum(window ** 2))
+    # Transform the segments in small batches: one multithreaded FFT call per
+    # batch instead of one Python-level iteration per segment, with bounded memory.
+    batch = max(1, min(len(starts), (1 << 21) // max(1, nperseg)))
+    offsets = np.arange(nperseg)
     accumulated = None
-    for start in starts:
-        segment = values[start:start + nperseg]
-        segment = segment - float(np.mean(segment))
-        p = np.abs(np.fft.rfft(segment * window)) ** 2 / scale
-        if len(p) > 2:
-            p[1:-1] *= 2.0
+    for first in range(0, len(starts), batch):
+        segments = values[starts[first:first + batch, None] + offsets]
+        segments -= segments.mean(axis=1, keepdims=True)
+        segments *= window
+        p = np.abs(_rfft(segments, axis=1)) ** 2
+        p = p.sum(axis=0)
         accumulated = p if accumulated is None else accumulated + p
-    psd = accumulated / max(1, len(starts))
+    psd = accumulated / scale
+    if len(psd) > 2:
+        psd[1:-1] *= 2.0
+    psd /= max(1, len(starts))
     return np.fft.rfftfreq(nperseg, dt), psd
 
 
@@ -167,8 +200,7 @@ def display_spectrum(frequency: np.ndarray, values: np.ndarray, max_bins: int = 
     indices = np.searchsorted(edges, f, side="right") - 1
     indices = np.minimum(indices, max_bins - 1)
     valid = (indices >= 0) & (indices < max_bins)
-    peaks = np.full(max_bins, -np.inf)
-    np.maximum.at(peaks, indices[valid], y[valid])
+    peaks = _binned_maximum(indices[valid], y[valid], max_bins)
     centers = np.sqrt(edges[:-1] * edges[1:]) if log_x else (edges[:-1] + edges[1:]) / 2
     keep = np.isfinite(peaks)
     return centers[keep], peaks[keep]
@@ -201,10 +233,10 @@ def dominant_peaks(frequency: np.ndarray, values: np.ndarray, count: int = 8, mi
 def trace_statistics(values: np.ndarray):
     if not len(values):
         return {key: float("nan") for key in ("mean", "std", "min", "max", "ptp")}
+    low, high = float(np.min(values)), float(np.max(values))
     return {
         "mean": float(np.mean(values)), "std": float(np.std(values)),
-        "min": float(np.min(values)), "max": float(np.max(values)),
-        "ptp": float(np.ptp(values)),
+        "min": low, "max": high, "ptp": high - low,
     }
 
 
@@ -236,8 +268,7 @@ def common_log_reference(spectra: list[tuple[np.ndarray, np.ndarray]], bins: int
     for frequency, values in spectra:
         index = np.searchsorted(edges, frequency, side="right") - 1
         valid = (index >= 0) & (index < bins) & np.isfinite(values) & (values > 0)
-        row = np.full(bins, -np.inf)
-        np.maximum.at(row, index[valid], values[valid])
+        row = _binned_maximum(index[valid], values[valid], bins)
         row[~np.isfinite(row)] = np.nan
         good = np.isfinite(row) & (row > 0)
         if good.sum() >= 2:

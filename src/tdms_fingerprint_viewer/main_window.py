@@ -17,7 +17,7 @@ from PySide6.QtGui import QColor, QFont, QKeyEvent, QPainter, QPixmap, QIcon
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QColorDialog, QFileDialog,
     QDialog, QDialogButtonBox, QFormLayout, QFrame, QGridLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QListWidget,
-    QListWidgetItem, QMainWindow, QMessageBox, QPlainTextEdit, QProgressBar,
+    QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QProgressBar,
     QPushButton, QScrollArea, QTabWidget, QTableWidget, QTableWidgetItem, QToolButton,
     QVBoxLayout, QWidget,
 )
@@ -31,29 +31,64 @@ from .exporting import (
     write_feature_csv, write_individual_signal_csvs, write_it_raw_csv,
 )
 from .dataset_dialog import DatasetDialog
+from .band_view import BandViewDialog
 from .tdms_export import export_tdms_files
 from .plot_export import figure_pixmap
 from .cluster_panel import ClusterPanel
+from .i18n import get_language, set_language, tr
+from .instrument import InstrumentProfile, InstrumentProfileDialog
 from .layout_workspace import LayoutWorkspace
 from .session import (
     app_data_dir, load_session, load_session_file, normalize_session,
     save_session, save_session_file, snapshots_dir,
 )
+from .units import current_factor
+from .welcome_view import WelcomeView
+from .widgets import SegmentedControl
 from .widgets import WheelSafeComboBox as QComboBox
 from .widgets import WheelSafeDoubleSpinBox as QDoubleSpinBox
+from .theme import (
+    INK_2, Toast, animate_theme_transition, apply_app_theme, current_ui_mode,
+    install_dialog_fade, make_tab_widget, set_variant, theme_tokens,
+)
 
 
-APP_NAME = "TDMS 分子指纹筛选器"
+APP_NAME = "TDMS Viewer"
 TAGS = ["未标记", "候选", "待复查", "无明显特征", "噪声过大", "排除"]
+TAG_EN = {
+    "未标记": "Unmarked", "候选": "Candidate", "待复查": "Review",
+    "无明显特征": "No Feature", "噪声过大": "Too Noisy", "排除": "Excluded",
+}
+THEME_KEYS = ("深色高对比（推荐）", "浅色", "自定义")
+THEME_EN = {
+    "深色高对比（推荐）": "Dark (Recommended)",
+    "浅色": "Light",
+    "自定义": "Custom",
+}
 TAG_SYMBOLS = {"未标记": "○", "候选": "★", "待复查": "?", "无明显特征": "✓", "噪声过大": "!", "排除": "×"}
+# Tuned for legibility on the light file list (the former tones were designed for dark surfaces).
 TAG_COLORS = {
-    "未标记": "#AAB2BD", "候选": "#FFB300", "待复查": "#4FC3F7",
-    "无明显特征": "#81C784", "噪声过大": "#FF8A65", "排除": "#EF5350",
+    "未标记": "#8A939E", "候选": "#B87400", "待复查": "#1F7FAE",
+    "无明显特征": "#2F8A4A", "噪声过大": "#C8551F", "排除": "#C93A3A",
 }
 
 
-class SelectionViewBox(pg.ViewBox):
-    """Left-button axis selections with right-button panning."""
+class AutoFitViewBox(pg.ViewBox):
+    """ViewBox where double-clicking left button auto-fits the view (same as clicking 'A')."""
+
+    def mouseDoubleClickEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            event.accept()
+            self.enableAutoRange()
+            # Two passes ensure clipToView curves unclip X first, then fit Y to full data.
+            self.autoRange()
+            self.autoRange()
+            return
+        super().mouseDoubleClickEvent(event)
+
+
+class SelectionViewBox(AutoFitViewBox):
+    """Left-button axis selections with right-button panning and double-click auto-fit."""
 
     selectionFinished = Signal(object)
     zoomedOut = Signal(object)
@@ -120,7 +155,7 @@ class SelectionViewBox(pg.ViewBox):
         # Do not call RectMode's default handler: it would zoom both axes.
 
 
-def mode_icon(mode, color="#65717D"):
+def mode_icon(mode, color=INK_2):
     pixmap = QPixmap(24, 24); pixmap.fill(Qt.GlobalColor.transparent)
     painter = QPainter(pixmap); painter.setRenderHint(QPainter.RenderHint.Antialiasing)
     pen = pg.mkPen(color, width=1.7); painter.setPen(pen); painter.setBrush(Qt.BrushStyle.NoBrush)
@@ -137,12 +172,12 @@ def mode_icon(mode, color="#65717D"):
     painter.end(); return QIcon(pixmap)
 PLOT_THEMES = {
     "深色高对比（推荐）": {
-        "background": "#05070A", "foreground": "#F4F7FA", "time": "#FFFFFF",
-        "spectrum": "#FFFFFF", "blank": "#00D7FF", "region": "#FFB300",
+        "background": "#0D1110", "foreground": "#E7ECEA", "time": "#F4F7F6",
+        "spectrum": "#F4F7F6", "blank": "#5CC6B8", "region": "#F1C47C",
     },
     "浅色": {
-        "background": "#FFFFFF", "foreground": "#263238", "time": "#1261A0",
-        "spectrum": "#9B2C2C", "blank": "#69727D", "region": "#1E88E5",
+        "background": "#FFFFFF", "foreground": "#111514", "time": "#111514",
+        "spectrum": "#111514", "blank": "#5A6561", "region": "#D97706",
     },
 }
 
@@ -168,8 +203,11 @@ class FrequencyRangeDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("频率显示范围")
         self.setMinimumWidth(340)
+        install_dialog_fade(self)
         layout = QVBoxLayout(self)
-        layout.addWidget(QLabel("仅改变显示范围，保留完整频谱数据。"))
+        layout.setContentsMargins(18, 16, 18, 14); layout.setSpacing(10)
+        hint = QLabel("仅改变显示范围，保留完整频谱数据。"); hint.setObjectName("Muted")
+        layout.addWidget(hint)
         form = QFormLayout()
         self.minimum_spin = QDoubleSpinBox()
         self.maximum_spin = QDoubleSpinBox()
@@ -178,7 +216,7 @@ class FrequencyRangeDialog(QDialog):
         form.addRow("起始频率", self.minimum_spin)
         form.addRow("终止频率", self.maximum_spin)
         layout.addLayout(form)
-        note = QLabel("对数频率坐标不显示 0 Hz。")
+        note = QLabel("对数频率坐标不显示 0 Hz。"); note.setObjectName("Hint")
         layout.addWidget(note)
         self.reset_button = QPushButton("恢复 0–1000 Hz")
         self.reset_button.clicked.connect(self.reset_range)
@@ -208,7 +246,9 @@ class ExportOptionsDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("选择导出内容")
         self.setMinimumWidth(470)
+        install_dialog_fade(self)
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 16, 18, 14); layout.setSpacing(8)
         layout.addWidget(QLabel(f"将导出 {region_count} 条已保存信号。请选择需要生成的内容："))
         self.option_checks = {}
         for title, options in EXPORT_OPTION_GROUPS:
@@ -352,11 +392,28 @@ class BlankWorker(QRunnable):
 
 
 def make_plot(title, left_label, bottom_label, view_box=None):
-    plot = pg.PlotWidget(background="white", viewBox=view_box)
-    plot.setTitle(title, color="#20252B", size="11pt")
-    plot.setLabel("bottom", bottom_label, color="#343A40")
-    plot.setLabel("left", left_label, color="#343A40")
-    plot.showGrid(x=True, y=True, alpha=0.18)
+    plot = pg.PlotWidget(background="white", viewBox=view_box or AutoFitViewBox())
+    plot.setFrameShape(QFrame.NoFrame)
+    if title:
+        plot.setTitle(title, color="#111514", size="10pt")
+    else:
+        plot.setTitle(None)
+    tick_font = QFont("Arial", 9)
+    label_style = {"font-size": "10pt", "font-family": "Arial, Microsoft YaHei UI, sans-serif"}
+    plot.setLabel("bottom", bottom_label, **label_style)
+    plot.setLabel("left", left_label, **label_style)
+    # Full 4-sided publication-grade plot frame (inward ticks on left/bottom, crisp borders on top/right)
+    for side in ("top", "right"):
+        plot.showAxis(side, True)
+        axis = plot.getAxis(side)
+        axis.setStyle(showValues=False, tickLength=0)
+        axis.setWidth(2) if side == "right" else axis.setHeight(2)
+    for side in ("left", "bottom"):
+        axis = plot.getAxis(side)
+        axis.enableAutoSIPrefix(False)
+        axis.setTickFont(tick_font)
+        axis.setStyle(tickLength=-6, tickTextOffset=8)
+    plot.showGrid(x=True, y=True, alpha=0.12)
     plot.getPlotItem().setDownsampling(auto=True, mode="peak")
     plot.getPlotItem().setClipToView(True)
     return plot
@@ -368,6 +425,8 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(APP_NAME)
         self.resize(1500, 900)
         self.thread_pool = QThreadPool.globalInstance()
+        self._file_key_cache = {}
+        self._stats_cache = None
         self.files = []
         self.data_folder = None
         self.blank_folder = None
@@ -394,15 +453,22 @@ class MainWindow(QMainWindow):
         self.plot_theme = dict(PLOT_THEMES["深色高对比（推荐）"])
         self.settings_path = app_data_dir() / "settings.json"
         self.settings = self._load_settings()
+        set_language(self.settings.get("language", "zh_CN"))
+        self.instrument_profile = InstrumentProfile.from_dict(self.settings.get("instrument_profile"))
+        self.instrument_profile.apply()
+        self.setAcceptDrops(True)
         self.fft_timer = QTimer(self)
         self.fft_timer.setSingleShot(True)
         self.fft_timer.timeout.connect(self.start_spectrum)
         self.session_timer = QTimer(self)
         self.session_timer.setSingleShot(True)
         self.session_timer.timeout.connect(self.save_session_now)
+        self._ui_labels = []
         self._build_ui()
         self._load_theme()
         self.apply_plot_theme()
+        if get_language() != "zh_CN":
+            self.apply_language()
         self._restore_settings()
 
     def _load_settings(self):
@@ -432,61 +498,184 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(0, lambda: self.open_data_folder(Path(last_folder)))
 
     def file_key(self, path):
+        # Cached: this runs for every file on each autosave/status refresh, and
+        # Path.resolve() touches the file system on every call.
+        cache_key = (str(path), str(self.data_folder) if self.data_folder else "")
+        cached = self._file_key_cache.get(cache_key)
+        if cached is not None:
+            return cached
         resolved = Path(path).resolve()
+        key = resolved.name
         if self.data_folder:
-            try: return resolved.relative_to(Path(self.data_folder).resolve()).as_posix()
+            try: key = resolved.relative_to(Path(self.data_folder).resolve()).as_posix()
             except ValueError: pass
-        return resolved.name
+        if len(self._file_key_cache) > 50_000:
+            self._file_key_cache.clear()
+        self._file_key_cache[cache_key] = key
+        return key
+
+    @property
+    def current_stats(self):
+        """Statistics of the current selection, computed only when needed."""
+        if self._stats_cache is None and self.current_values is not None:
+            i0, i1 = self.current_indices
+            self._stats_cache = trace_statistics(self.current_values[i0:i1])
+        return self._stats_cache if self._stats_cache is not None else {}
+
+    @current_stats.setter
+    def current_stats(self, value):
+        self._stats_cache = value or None
+
+    def notify(self, message, timeout=4000, toast=None, kind="success"):
+        """Status-bar message plus a short animated confirmation."""
+        self.statusBar().showMessage(message, timeout)
+        if hasattr(self, "toast"):
+            self.toast.show_message(toast or message, kind)
+
+    def _panel(self):
+        frame = QFrame(); frame.setObjectName("Panel")
+        layout = QVBoxLayout(frame); layout.setContentsMargins(10, 8, 10, 8); layout.setSpacing(4)
+        return frame, layout
 
     def _build_ui(self):
         self.workspace = LayoutWorkspace()
         self.setCentralWidget(self.workspace)
 
         self.controls = self._build_controls()
-        overview_box = QWidget(); overview_layout = QVBoxLayout(overview_box)
-        overview_layout.setContentsMargins(0, 0, 0, 0)
-        self.overview_plot = make_plot("完整数据总览", "记录信号", "时间 (s)")
-        self.overview_curve = self.overview_plot.plot(pen=pg.mkPen("#FFFFFF", width=0.8))
+        sidebar_card = QFrame(); sidebar_card.setObjectName("SidebarCard")
+        sidebar_layout = QVBoxLayout(sidebar_card); sidebar_layout.setContentsMargins(10, 8, 10, 10); sidebar_layout.setSpacing(0)
+        sidebar_layout.addWidget(self.controls, 1)
+        overview_box, overview_layout = self._panel()
+        self.overview_plot = make_plot(None, "电流 (nA)", "时间 (s)")
+        self.overview_curve = self.overview_plot.plot(pen=pg.mkPen("#FFFFFF", width=0.9))
         self.region = pg.LinearRegionItem(values=(0, 10), movable=True)
         self.region.setZValue(10); self.overview_plot.addItem(self.region)
         self.region.sigRegionChanged.connect(self.on_region_changed); overview_layout.addWidget(self.overview_plot, 1)
 
-        detail_box = QWidget(); detail_layout = QVBoxLayout(detail_box); detail_layout.setContentsMargins(0, 0, 0, 0)
+        detail_box, detail_layout = self._panel()
         self.detail_view_box = SelectionViewBox()
-        self.detail_plot = make_plot("局部波形", "记录信号", "时间 (s)", self.detail_view_box)
+        self.detail_plot = make_plot(None, "电流 (nA)", "时间 (s)", self.detail_view_box)
         self.detail_curve = self.detail_plot.plot(pen=pg.mkPen("#FFFFFF", width=0.85))
         self.detail_view_box.sigRangeChangedManually.connect(self.on_detail_range_changed)
         self.detail_view_box.selectionFinished.connect(self.on_detail_selection_finished)
         self.detail_view_box.zoomedOut.connect(self.limit_detail_zoom_out)
-        self.detail_plot.setToolTip("左键框选；右键拖动；滚轮缩放。")
-        detail_header = QHBoxLayout(); detail_header.addStretch(1)
+        self.detail_plot.setToolTip(tr("plot.detail_tip"))
+        detail_header = QHBoxLayout(); detail_header.setContentsMargins(2, 0, 2, 0); detail_header.setSpacing(2)
+        detail_header.addStretch(1)
         self.detail_mode_buttons = {}
-        for mode, tooltip in (("time", "框选时间范围"), ("y", "框选纵轴范围"), ("xy", "框选时间和纵轴范围")):
-            button = QToolButton(); button.setCheckable(True); button.setAutoExclusive(True); button.setIcon(mode_icon(mode))
-            button.setIconSize(QSize(22, 22)); button.setToolTip(tooltip); button.setAccessibleName(tooltip)
+        for mode, tip_key in (("time", "plot.mode_time"), ("y", "plot.mode_y"), ("xy", "plot.mode_xy")):
+            tooltip = tr(tip_key)
+            button = QToolButton(); button.setObjectName("ModeButton")
+            button.setCheckable(True); button.setAutoExclusive(True); button.setIcon(mode_icon(mode))
+            button.setIconSize(QSize(17, 17)); button.setToolTip(tooltip); button.setAccessibleName(tooltip)
             button.setProperty("mode", mode); button.clicked.connect(lambda _=False, value=mode: self.set_detail_mode(value))
             self.detail_mode_buttons[mode] = button; detail_header.addWidget(button)
         self.set_detail_mode("time")
         detail_layout.addLayout(detail_header); detail_layout.addWidget(self.detail_plot, 1)
 
-        spectrum_box = QWidget(); spectrum_layout = QVBoxLayout(spectrum_box); spectrum_layout.setContentsMargins(0, 0, 0, 0)
-        self.spectrum_info_label = QLabel("频谱：等待选择数据")
-        self.spectrum_info_label.setStyleSheet("padding:4px 7px;background:#F5F7FA;color:#343A40")
-        self.spectrum_plot = make_plot("傅里叶变换 / 功率谱", "幅值", "频率 (Hz)")
-        spectrum_header = QHBoxLayout()
-        self.spectrum_info_label.setWordWrap(True)
+        spectrum_box, spectrum_layout = self._panel()
+        self.spectrum_info_label = QLabel("")
+        self.spectrum_info_label.setObjectName("Muted")
+        self.spectrum_plot = make_plot(None, tr("plot.amp_axis"), tr("plot.freq_axis"))
+        spectrum_header = QHBoxLayout(); spectrum_header.setContentsMargins(2, 0, 2, 0); spectrum_header.setSpacing(4)
+        self.spectrum_info_label.setWordWrap(False)
         spectrum_header.addWidget(self.spectrum_info_label, 1)
-        self.frequency_range_button = QPushButton("频率范围…")
+        self.frequency_range_button = QPushButton(tr("plot.freq_range_btn"))
+        set_variant(self.frequency_range_button, "ghost")
         self.frequency_range_button.clicked.connect(self.edit_frequency_range)
         spectrum_header.addWidget(self.frequency_range_button)
         spectrum_layout.addLayout(spectrum_header); spectrum_layout.addWidget(self.spectrum_plot, 1)
-        self.workspace.setup(self.controls, overview_box, detail_box, spectrum_box)
+        self.workspace.setup(sidebar_card, overview_box, detail_box, spectrum_box)
 
-        self.progress = QProgressBar(); self.progress.setRange(0, 1); self.progress.setValue(1); self.progress.setTextVisible(False)
-        self.statusBar().addPermanentWidget(self.progress, 0); self.statusBar().showMessage("未选择 TDMS 数据文件夹")
+        self.welcome_view = WelcomeView(self)
+        self.welcome_view.openFolderRequested.connect(self.choose_data_folder)
+        self.welcome_view.openSessionRequested.connect(self.open_session_dialog)
+        self.welcome_view.recentFolderSelected.connect(lambda folder: self.open_data_folder(Path(folder)))
+        self.welcome_view.set_recent_folders(self.settings.get("recent_folders", []))
+        self.workspace.set_welcome_widget(self.welcome_view)
+        self.workspace.set_empty_state(True)
+
+        self.toolbar_prev_button = QPushButton("←")
+        self.toolbar_prev_button.setFixedWidth(32)
+        self.toolbar_prev_button.setToolTip(tr("data.prev_file"))
+        set_variant(self.toolbar_prev_button, "ghost")
+        self.toolbar_prev_button.clicked.connect(self.previous_file)
+
+        self.toolbar_file_combo = QComboBox()
+        self.toolbar_file_combo.setMinimumWidth(140)
+        self.toolbar_file_combo.setMaximumWidth(220)
+        self.toolbar_file_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.toolbar_file_combo.setPlaceholderText(tr("data.no_files"))
+        self.toolbar_file_combo.activated.connect(self.file_list.setCurrentRow)
+
+        self.toolbar_next_button = QPushButton("→")
+        self.toolbar_next_button.setFixedWidth(32)
+        self.toolbar_next_button.setToolTip(tr("data.next_file"))
+        set_variant(self.toolbar_next_button, "ghost")
+        self.toolbar_next_button.clicked.connect(self.next_file)
+
+        self.toolbar_file_pos_label = QLabel("0 / 0")
+        self.toolbar_file_pos_label.setObjectName("Muted")
+
+        self.toolbar_valid_button = QPushButton(tr("cluster.valid"))
+        self.toolbar_invalid_button = QPushButton(tr("cluster.invalid"))
+        for button, value, color, background in (
+            (self.toolbar_valid_button, "有效", "#256C46", "#E5F3EB"),
+            (self.toolbar_invalid_button, "无效", "#A33232", "#FBE9E7"),
+        ):
+            button.setCheckable(True)
+            button.setEnabled(False)
+            button.setStyleSheet(
+                f"QPushButton:checked {{ color: {color}; background: {background}; border: 1px solid {color}; font-weight: 600; }}"
+            )
+            button.clicked.connect(lambda _=False, status=value: self.set_current_file_validity(status))
+
+        self.workspace.toolbar.insertWidget(1, self.toolbar_prev_button)
+        self.workspace.toolbar.insertWidget(2, self.toolbar_file_combo)
+        self.workspace.toolbar.insertWidget(3, self.toolbar_next_button)
+        self.workspace.toolbar.insertWidget(4, self.toolbar_file_pos_label)
+        self.workspace.toolbar.insertWidget(5, self.toolbar_valid_button)
+        self.workspace.toolbar.insertWidget(6, self.toolbar_invalid_button)
+
+        self.tools_menu = QMenu(self)
+        self.band_analysis_action = self.tools_menu.addAction(tr("toolbar.band_analysis"))
+        self.band_analysis_action.setToolTip(tr("toolbar.band_analysis_tip"))
+        self.band_analysis_action.triggered.connect(self.open_band_analysis)
+        self.instrument_action = self.tools_menu.addAction(tr("toolbar.instrument"))
+        self.instrument_action.setToolTip(tr("toolbar.instrument_tip"))
+        self.instrument_action.triggered.connect(self.open_instrument_dialog)
+
+        self.tools_menu_button = QPushButton("⋯")
+        self.tools_menu_button.setFixedWidth(32)
+        set_variant(self.tools_menu_button, "ghost")
+        self.tools_menu_button.setToolTip("更多工具（25频带分析、仪器配置）")
+        self.tools_menu_button.setMenu(self.tools_menu)
+        self.workspace.toolbar.addWidget(self.tools_menu_button)
+
+        self.theme_icon_button = QPushButton("☀")
+        self.theme_icon_button.setFixedWidth(32)
+        set_variant(self.theme_icon_button, "ghost")
+        self.theme_icon_button.setToolTip("切换深色 / 浅色主题")
+        self.theme_icon_button.clicked.connect(self.toggle_theme_mode)
+        self.workspace.toolbar.addWidget(self.theme_icon_button)
+
+        self.language_button = QPushButton("EN" if get_language() == "zh_CN" else "中文")
+        set_variant(self.language_button, "ghost")
+        self.language_button.setToolTip(tr("toolbar.language_tip"))
+        self.language_button.clicked.connect(self.toggle_language)
+        self.workspace.toolbar.addWidget(self.language_button)
+        self.file_list.currentRowChanged.connect(self._sync_toolbar_file_nav)
+        self._sync_toolbar_file_nav(-1)
+
+        self.progress = QProgressBar(); self.progress.setObjectName("BusyBar")
+        self.progress.setRange(0, 1); self.progress.setValue(0); self.progress.setTextVisible(False)
+        self.progress.setFixedWidth(150); self.progress.setVisible(False)
+        self.statusBar().setSizeGripEnabled(False)
+        self.statusBar().addPermanentWidget(self.progress, 0); self.statusBar().showMessage(tr("status.no_folder"))
+        self.toast = Toast(self)
 
     def _build_controls(self):
-        tabs = QTabWidget()
+        tabs = make_tab_widget()
         tabs.addTab(self._scroll_page(self._build_data_tab()), "数据与频谱")
         tabs.addTab(self._scroll_page(self._build_screening_tab()), "筛选记录")
         self.cluster_panel = ClusterPanel(self)
@@ -495,104 +684,129 @@ class MainWindow(QMainWindow):
 
     def _scroll_page(self, widget):
         area = QScrollArea(); area.setWidgetResizable(True); area.setFrameShape(QFrame.NoFrame); area.setWidget(widget)
+        widget.setAutoFillBackground(False)
+        area.viewport().setAutoFillBackground(False)
         return area
+
+    def _add_form_row(self, form, key, field):
+        label = QLabel(tr(key))
+        self._ui_labels.append((label, key))
+        form.addRow(label, field)
 
     def _folder_row(self, button_text, callback):
         widget = QWidget(); layout = QHBoxLayout(widget); layout.setContentsMargins(0, 0, 0, 0)
         line = QLineEdit(); line.setReadOnly(True)
         button = QPushButton(button_text); button.clicked.connect(callback)
-        layout.addWidget(line, 1); layout.addWidget(button); return widget, line
+        layout.addWidget(line, 1); layout.addWidget(button); return widget, line, button
 
     def _build_data_tab(self):
-        tab = QWidget(); layout = QVBoxLayout(tab)
-        data_group = QGroupBox("数据来源"); form = QFormLayout(data_group)
-        row, self.data_folder_edit = self._folder_row("选择…", self.choose_data_folder); form.addRow("数据文件夹", row)
-        row, self.blank_folder_edit = self._folder_row("选择…", self.choose_blank_folder); form.addRow("空白文件夹", row)
-        layout.addWidget(data_group)
-        self.file_count_label = QLabel("尚未载入文件"); layout.addWidget(self.file_count_label)
+        tab = QWidget(); layout = QVBoxLayout(tab); layout.setContentsMargins(2, 8, 6, 8); layout.setSpacing(8)
+        self.data_group = QGroupBox(tr("data.source_group")); form = QFormLayout(self.data_group)
+        row, self.data_folder_edit, self.data_folder_btn = self._folder_row(tr("data.choose"), self.choose_data_folder); self._add_form_row(form, "data.folder", row)
+        row, self.blank_folder_edit, self.blank_folder_btn = self._folder_row(tr("data.choose"), self.choose_blank_folder); self._add_form_row(form, "data.blank_folder", row)
+        layout.addWidget(self.data_group)
+        self.file_count_label = QLabel(tr("data.no_files")); layout.addWidget(self.file_count_label)
         self.file_list = QListWidget(); self.file_list.setMinimumHeight(105); self.file_list.setSelectionMode(QAbstractItemView.SingleSelection)
         self.file_list.currentRowChanged.connect(self.on_file_row_changed); layout.addWidget(self.file_list, 1)
-        nav = QHBoxLayout(); self.prev_button = QPushButton("← 上一条"); self.next_button = QPushButton("下一条 →")
+        nav = QHBoxLayout(); self.prev_button = QPushButton(tr("data.prev_file")); self.next_button = QPushButton(tr("data.next_file"))
         self.prev_button.clicked.connect(self.previous_file); self.next_button.clicked.connect(self.next_file)
         nav.addWidget(self.prev_button); nav.addWidget(self.next_button); layout.addLayout(nav)
 
-        time_group = QGroupBox("局部时间窗口"); time_form = QFormLayout(time_group)
-        self.time_unit_combo = QComboBox(); self.time_unit_combo.addItems(["秒 (s)", "毫秒 (ms)"])
-        self.time_unit_combo.currentIndexChanged.connect(self.on_time_unit_changed); time_form.addRow("时间单位", self.time_unit_combo)
+        self.time_group = QGroupBox(tr("data.time_group")); time_form = QFormLayout(self.time_group)
+        self.time_unit_combo = SegmentedControl(["秒 (s)", "毫秒 (ms)"], ["s", "ms"])
+        self.time_unit_combo.currentIndexChanged.connect(self.on_time_unit_changed); self._add_form_row(time_form, "data.time_unit", self.time_unit_combo)
         self.time_unit_combo.currentIndexChanged.connect(self.schedule_session_save)
         self.start_time_spin = QDoubleSpinBox(); self.end_time_spin = QDoubleSpinBox(); self.duration_time_spin = QDoubleSpinBox()
         for spin in (self.start_time_spin, self.end_time_spin, self.duration_time_spin):
             spin.setDecimals(9); spin.setRange(0.0, 1_000_000_000.0); spin.setKeyboardTracking(False); spin.setGroupSeparatorShown(True)
-        self.start_time_spin.setToolTip("局部窗口起点；超过终点时同步调整终点。")
-        self.end_time_spin.setToolTip("局部窗口终点；小于起点时同步调整起点。")
-        self.duration_time_spin.setToolTip("局部窗口宽度；到达数据边界时保持宽度。")
+        self.start_time_spin.setToolTip(tr("data.start_tip"))
+        self.end_time_spin.setToolTip(tr("data.end_tip"))
+        self.duration_time_spin.setToolTip(tr("data.duration_tip"))
         self.start_time_spin.editingFinished.connect(lambda: self.apply_time_input("start"))
         self.end_time_spin.editingFinished.connect(lambda: self.apply_time_input("end"))
         self.duration_time_spin.editingFinished.connect(lambda: self.apply_time_input("duration"))
-        time_form.addRow("起点", self.start_time_spin); time_form.addRow("终点", self.end_time_spin); time_form.addRow("窗口宽度", self.duration_time_spin)
-        layout.addWidget(time_group)
+        self._add_form_row(time_form, "data.start", self.start_time_spin)
+        self._add_form_row(time_form, "data.end", self.end_time_spin)
+        self._add_form_row(time_form, "data.duration", self.duration_time_spin)
+        layout.addWidget(self.time_group)
         layout.addWidget(self._build_snr_controls())
 
-        settings_group = QGroupBox("查看与频谱参数"); settings_form = QFormLayout(settings_group)
-        self.channel_combo = QComboBox(); self.channel_combo.currentIndexChanged.connect(self.on_channel_changed); settings_form.addRow("数据通道", self.channel_combo)
-        self.fft_scope_combo = QComboBox(); self.fft_scope_combo.addItems(["局部框选区间", "完整文件"])
-        self.fft_scope_combo.currentIndexChanged.connect(self.schedule_spectrum); settings_form.addRow("FFT 范围", self.fft_scope_combo)
+        self.settings_group = QGroupBox(tr("data.spectrum_group")); settings_form = QFormLayout(self.settings_group)
+        self.channel_combo = QComboBox(); self.channel_combo.currentIndexChanged.connect(self.on_channel_changed); self._add_form_row(settings_form, "data.channel", self.channel_combo)
+        self.fft_scope_combo = SegmentedControl(["局部框选区间", "完整文件"], [tr("data.fft_local"), tr("data.fft_full")])
+        self.fft_scope_combo.currentIndexChanged.connect(self.schedule_spectrum); self._add_form_row(settings_form, "data.fft_scope", self.fft_scope_combo)
         self.fft_scope_combo.currentIndexChanged.connect(self.schedule_session_save)
-        self.spectrum_mode_combo = QComboBox(); self.spectrum_mode_combo.addItems(["FFT 幅度谱", "功率谱密度 (Welch)"])
-        self.spectrum_mode_combo.currentIndexChanged.connect(self.on_spectrum_setting_changed); settings_form.addRow("频谱模式", self.spectrum_mode_combo)
+        self.spectrum_mode_combo = SegmentedControl(["FFT 幅度谱", "功率谱密度 (Welch)"], ["FFT", "Welch"])
+        self.spectrum_mode_combo.currentIndexChanged.connect(self.on_spectrum_setting_changed); self._add_form_row(settings_form, "data.spectrum_mode", self.spectrum_mode_combo)
         self.spectrum_mode_combo.currentIndexChanged.connect(self.schedule_session_save)
         self.window_combo = QComboBox(); self.window_combo.addItems(["Hann", "Hamming", "Blackman", "矩形窗"])
-        self.window_combo.currentIndexChanged.connect(self.on_spectrum_setting_changed); settings_form.addRow("窗函数", self.window_combo)
+        self.window_combo.currentIndexChanged.connect(self.on_spectrum_setting_changed); self._add_form_row(settings_form, "data.window", self.window_combo)
         self.window_combo.currentIndexChanged.connect(self.schedule_session_save)
-        self.log_x_check = QCheckBox("频率对数坐标"); self.log_x_check.setChecked(False)
-        self.log_y_check = QCheckBox("幅值对数坐标"); self.log_y_check.setChecked(False)
+        self.log_x_check = QCheckBox(tr("data.log_x")); self.log_x_check.setChecked(False)
+        self.log_y_check = QCheckBox(tr("data.log_y")); self.log_y_check.setChecked(False)
         self.log_x_check.toggled.connect(self.redraw_spectrum); self.log_y_check.toggled.connect(self.redraw_spectrum)
         self.log_x_check.toggled.connect(self.schedule_session_save); self.log_y_check.toggled.connect(self.schedule_session_save)
         axes = QWidget(); axes_layout = QHBoxLayout(axes); axes_layout.setContentsMargins(0, 0, 0, 0)
-        axes_layout.addWidget(self.log_x_check); axes_layout.addWidget(self.log_y_check); settings_form.addRow("坐标", axes)
-        self.blank_overlay_check = QCheckBox("叠加空白中位频谱与四分位范围"); self.blank_overlay_check.setChecked(True)
-        self.blank_overlay_check.toggled.connect(self.on_blank_overlay_changed); settings_form.addRow("空白参考", self.blank_overlay_check)
+        axes_layout.addWidget(self.log_x_check); axes_layout.addWidget(self.log_y_check); self._add_form_row(settings_form, "data.axes", axes)
+        self.blank_overlay_check = QCheckBox(tr("data.blank_overlay")); self.blank_overlay_check.setChecked(True)
+        self.blank_overlay_check.toggled.connect(self.on_blank_overlay_changed); self._add_form_row(settings_form, "data.blank_ref", self.blank_overlay_check)
         self.blank_overlay_check.toggled.connect(self.schedule_session_save)
-        layout.addWidget(settings_group)
+        layout.addWidget(self.settings_group)
 
-        theme_group = QGroupBox("显示主题"); theme_form = QFormLayout(theme_group)
-        self.theme_combo = QComboBox(); self.theme_combo.addItems(["深色高对比（推荐）", "浅色", "自定义"])
-        self.theme_combo.currentTextChanged.connect(self.on_theme_changed); theme_form.addRow("预设", self.theme_combo)
+        self.theme_toggle_button = QPushButton(tr("data.theme_toggle_show"))
+        set_variant(self.theme_toggle_button, "ghost")
+        self.theme_toggle_button.setCheckable(True)
+        self.theme_toggle_button.setChecked(False)
+        self.theme_toggle_button.setStyleSheet("QPushButton { text-align: left; padding: 3px 4px; }")
+        self.theme_group = QGroupBox(tr("data.theme_group")); theme_form = QFormLayout(self.theme_group)
+        self.theme_combo = QComboBox()
+        for key in THEME_KEYS:
+            self.theme_combo.addItem(THEME_EN[key] if get_language() == "en_US" else key, key)
+        self.theme_combo.currentIndexChanged.connect(lambda _i: self.on_theme_changed(self.theme_combo.currentData() or self.theme_combo.currentText()))
+        self._add_form_row(theme_form, "data.theme_preset", self.theme_combo)
         color_box = QWidget(); color_grid = QGridLayout(color_box); color_grid.setContentsMargins(0, 0, 0, 0); self.color_buttons = {}
-        for index, (key, text) in enumerate((("background", "背景"), ("time", "时域信号"), ("spectrum", "频谱信号"), ("blank", "空白参考"))):
-            button = QPushButton(text); button.clicked.connect(lambda _=False, k=key: self.choose_color(k)); self.color_buttons[key] = button
+        for index, (key, i18n_key) in enumerate((("background", "data.color_bg"), ("time", "data.color_time"), ("spectrum", "data.color_spectrum"), ("blank", "data.color_blank"))):
+            button = QPushButton(tr(i18n_key)); button.setObjectName("Swatch")
+            button.clicked.connect(lambda _=False, k=key: self.choose_color(k)); self.color_buttons[key] = button
             color_grid.addWidget(button, index // 2, index % 2)
-        theme_form.addRow("自定义颜色", color_box)
-        self.grid_check = QCheckBox("显示背景网格")
+        self._add_form_row(theme_form, "data.theme_custom_colors", color_box)
+        self.grid_check = QCheckBox(tr("data.theme_grid_check"))
         self.grid_check.setChecked(bool(self.settings.get("plot_grid", True)))
-        theme_form.addRow("背景网格", self.grid_check)
+        self._add_form_row(theme_form, "data.theme_grid", self.grid_check)
         self.line_width_spin = QDoubleSpinBox()
         self.line_width_spin.setRange(0.2, 5.0); self.line_width_spin.setDecimals(2)
         self.line_width_spin.setSingleStep(0.1); self.line_width_spin.setSuffix(" pt")
         self.line_width_spin.setKeyboardTracking(False)
         try:
-            width = float(self.settings.get("plot_line_width_pt", 0.75))
-            if not np.isfinite(width): width = 0.75
+            width = float(self.settings.get("plot_line_width_pt", 1.0))
+            if not np.isfinite(width): width = 1.0
         except (TypeError, ValueError):
-            width = 0.75
+            width = 1.0
         self.line_width_spin.setValue(width)
         self.line_width_spin.setToolTip("统一调整总览、局部波形和频谱曲线的线宽（磅）")
-        theme_form.addRow("线条粗细", self.line_width_spin)
+        self._add_form_row(theme_form, "data.theme_line_width", self.line_width_spin)
         self.grid_check.toggled.connect(self.on_plot_style_changed)
         self.line_width_spin.valueChanged.connect(self.on_plot_style_changed)
-        layout.addWidget(theme_group)
+        self.theme_group.hide()
+        self.theme_toggle_button.toggled.connect(self._toggle_theme_section)
+        layout.addWidget(self.theme_toggle_button)
+        layout.addWidget(self.theme_group)
 
-        export_row = QHBoxLayout(); self.export_csv_button = QPushButton("导出局部 CSV"); self.export_image_button = QPushButton("导出当前图像")
-        self.export_combined_button = QPushButton("导出组合图")
+        export_row = QHBoxLayout(); self.export_csv_button = QPushButton(tr("data.export_csv")); self.export_image_button = QPushButton(tr("data.export_image"))
+        self.export_combined_button = QPushButton(tr("data.export_combined"))
         self.export_csv_button.clicked.connect(self.export_local_csv); self.export_image_button.clicked.connect(self.export_current_images)
         self.export_combined_button.clicked.connect(self.export_combined_image)
         export_row.addWidget(self.export_csv_button); export_row.addWidget(self.export_image_button); export_row.addWidget(self.export_combined_button); layout.addLayout(export_row)
-        self.peaks_label = QLabel("主要峰：尚未计算"); self.peaks_label.setWordWrap(True); self.peaks_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.peaks_label = QLabel(tr("data.peaks_waiting")); self.peaks_label.setWordWrap(True); self.peaks_label.setObjectName("Muted"); self.peaks_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
         layout.addWidget(self.peaks_label); return tab
 
+    def _toggle_theme_section(self, expanded: bool):
+        self.theme_group.setVisible(expanded)
+        self.theme_toggle_button.setText(tr("data.theme_toggle_hide") if expanded else tr("data.theme_toggle_show"))
+
     def _build_snr_controls(self):
-        group = QGroupBox("信噪比阈值线")
-        form = QFormLayout(group)
+        self.snr_group = QGroupBox(tr("data.snr_group"))
+        form = QFormLayout(self.snr_group)
         presets = QWidget()
         row = QHBoxLayout(presets)
         row.setContentsMargins(0, 0, 0, 0)
@@ -602,7 +816,7 @@ class MainWindow(QMainWindow):
         row.addWidget(self.snr_5_check)
         row.addStretch(1)
         form.addRow(presets)
-        self.snr_custom_check = QCheckBox("自定义")
+        self.snr_custom_check = QCheckBox(tr("data.snr_custom"))
         self.snr_multiplier_spin = QDoubleSpinBox()
         self.snr_multiplier_spin.setDecimals(2)
         self.snr_multiplier_spin.setRange(0.01, 1000.0)
@@ -617,33 +831,41 @@ class MainWindow(QMainWindow):
         self.snr_info_label.setWordWrap(True)
         self.snr_info_label.hide()
         form.addRow(self.snr_info_label)
-        group.setToolTip("阈值 = 基线 + 倍率 × 噪声 σ。基线和 σ 由当前完整通道的有效样本估计。")
+        self.snr_group.setToolTip("阈值 = 基线 + 倍率 × 噪声 σ。基线和 σ 由当前完整通道的有效样本估计。")
         for control in (self.snr_3_check, self.snr_5_check, self.snr_custom_check):
             control.toggled.connect(self.on_snr_controls_changed)
         self.snr_multiplier_spin.valueChanged.connect(self.on_snr_controls_changed)
-        return group
+        return self.snr_group
 
     def _build_screening_tab(self):
-        tab = QWidget(); layout = QVBoxLayout(tab)
-        session_group = QGroupBox("处理会话"); session_layout = QVBoxLayout(session_group)
-        self.session_status_label = QLabel("尚未载入处理会话"); self.session_status_label.setWordWrap(True)
+        tab = QWidget(); layout = QVBoxLayout(tab); layout.setContentsMargins(2, 8, 6, 8); layout.setSpacing(8)
+        self.session_group = QGroupBox(tr("screening.session_group")); session_layout = QVBoxLayout(self.session_group)
+        self.session_status_label = QLabel(tr("screening.no_session")); self.session_status_label.setWordWrap(True)
         session_buttons = QHBoxLayout()
-        self.save_progress_button = QPushButton("保存进度"); self.save_session_as_button = QPushButton("另存会话…")
-        self.open_session_button = QPushButton("打开会话…")
+        self.save_progress_button = QPushButton(tr("screening.save_progress")); self.save_session_as_button = QPushButton(tr("screening.save_as"))
+        self.open_session_button = QPushButton(tr("screening.open_session"))
         self.save_progress_button.clicked.connect(self.save_progress)
         self.save_session_as_button.clicked.connect(self.save_session_as); self.open_session_button.clicked.connect(self.open_session_dialog)
         session_buttons.addWidget(self.save_progress_button); session_buttons.addWidget(self.save_session_as_button); session_buttons.addWidget(self.open_session_button)
-        session_layout.addWidget(self.session_status_label); session_layout.addLayout(session_buttons); layout.addWidget(session_group)
-        mark_group = QGroupBox("当前文件"); form = QFormLayout(mark_group)
-        self.tag_combo = QComboBox(); self.tag_combo.addItems(TAGS); form.addRow("文件标记", self.tag_combo)
-        self.note_edit = QPlainTextEdit(); self.note_edit.setPlaceholderText("可记录信号形态、判断依据等…"); self.note_edit.setMaximumHeight(90); form.addRow("备注", self.note_edit)
+        session_layout.addWidget(self.session_status_label); session_layout.addLayout(session_buttons); layout.addWidget(self.session_group)
+        self.mark_group = QGroupBox(tr("screening.current_file")); form = QFormLayout(self.mark_group)
+        self.tag_combo = QComboBox()
+        for tag in TAGS:
+            self.tag_combo.addItem(TAG_EN[tag] if get_language() == "en_US" else tag, tag)
+        self._add_form_row(form, "screening.tag", self.tag_combo)
+        self.note_edit = QPlainTextEdit(); self.note_edit.setPlaceholderText(tr("screening.note_placeholder")); self.note_edit.setMaximumHeight(90); self._add_form_row(form, "screening.note", self.note_edit)
         self.tag_combo.currentTextChanged.connect(self.on_current_mark_edited); self.note_edit.textChanged.connect(self.on_current_mark_edited)
         save_row = QWidget(); save_layout = QHBoxLayout(save_row); save_layout.setContentsMargins(0, 0, 0, 0)
-        self.save_mark_button = QPushButton("保存文件标记"); self.add_region_button = QPushButton("保存当前区间")
+        self.save_mark_button = QPushButton(tr("screening.save_mark")); self.add_region_button = QPushButton(tr("screening.save_region"))
+        set_variant(self.add_region_button, "primary")
         self.save_mark_button.clicked.connect(self.save_current_mark); self.add_region_button.clicked.connect(self.add_current_region)
-        save_layout.addWidget(self.save_mark_button); save_layout.addWidget(self.add_region_button); form.addRow(save_row); layout.addWidget(mark_group)
-        layout.addWidget(QLabel("已保存的局部区间（双击可跳转）"))
-        self.region_table = QTableWidget(0, 5); self.region_table.setHorizontalHeaderLabels(["文件", "起点/s", "终点/s", "标签", "备注"])
+        save_layout.addWidget(self.save_mark_button); save_layout.addWidget(self.add_region_button); form.addRow(save_row); layout.addWidget(self.mark_group)
+        self.regions_heading_label = QLabel(tr("screening.saved_regions"))
+        layout.addWidget(self.regions_heading_label)
+        self.region_table = QTableWidget(0, 5); self.region_table.setHorizontalHeaderLabels([
+            tr("screening.col_file"), tr("screening.col_start"), tr("screening.col_end"),
+            tr("screening.col_tag"), tr("screening.col_note"),
+        ])
         self.region_table.setSelectionBehavior(QAbstractItemView.SelectRows); self.region_table.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.region_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.region_table.doubleClicked.connect(self.jump_to_region); self.region_table.horizontalHeader().setStretchLastSection(True); layout.addWidget(self.region_table, 1)
@@ -655,8 +877,8 @@ class MainWindow(QMainWindow):
         self.dataset_button = QPushButton("制作机器学习数据集…")
         self.dataset_button.clicked.connect(self.open_dataset_dialog)
         layout.addWidget(self.dataset_button)
-        hint = QLabel("区间表支持 Ctrl/Shift 多选。快捷键：←/→ 移动选择框，↑/↓ 切换文件，Shift+←/→ 精细移动，Ctrl+← 缩窄、Ctrl+→ 加宽；A 候选，R 待复查，X 排除，S 保存区间，F 切换 FFT 范围，Space 显示/隐藏空白。")
-        hint.setWordWrap(True); hint.setStyleSheet("color:#56606A;padding:5px"); layout.addWidget(hint); return tab
+        self.region_table.setToolTip(tr("screening.hint"))
+        return tab
 
     def open_dataset_dialog(self):
         dialog = DatasetDialog(self)
@@ -762,7 +984,7 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "保存进度", "请先选择 TDMS 数据文件夹。")
             return
         if self.save_session_now():
-            self.statusBar().showMessage("处理进度已保存", 4000)
+            self.notify("处理进度已保存", 4000)
 
     def save_session_as(self):
         if not self.session or not self.data_folder:
@@ -847,6 +1069,12 @@ class MainWindow(QMainWindow):
         self.blank_folder = Path(saved_blank) if saved_blank and Path(saved_blank).is_dir() else None
         self.data_folder_edit.setText(str(self.data_folder)); self.blank_folder_edit.setText(str(self.blank_folder or ""))
         self.settings["last_data_folder"] = str(self.data_folder)
+        recent = [f for f in self.settings.get("recent_folders", []) if f != str(self.data_folder)]
+        recent.insert(0, str(self.data_folder))
+        self.settings["recent_folders"] = recent[:5]
+        if hasattr(self, "welcome_view"):
+            self.welcome_view.set_recent_folders(self.settings["recent_folders"])
+        self.workspace.set_empty_state(False)
         if self.active_session_file: self.settings["last_session_file"] = str(self.active_session_file)
         else: self.settings.pop("last_session_file", None)
         self._save_settings(); self._apply_processing_controls()
@@ -857,11 +1085,12 @@ class MainWindow(QMainWindow):
         self.current_indices = (0, 0); self.current_stats = {}; self.last_spectrum = None
         self.overview_curve.setData([], []); self.detail_curve.setData([], [])
         self.update_snr_lines()
-        self.spectrum_plot.getPlotItem().clear(); self.peaks_label.setText("主要峰：尚未计算")
+        self.spectrum_plot.getPlotItem().clear(); self.peaks_label.setText(tr("data.peaks_waiting"))
         self.file_list.blockSignals(True); self.file_list.clear()
         for path in files:
             item = QListWidgetItem(); item.setData(Qt.UserRole, str(path)); self.file_list.addItem(item); self.update_file_item(item, path)
-        self.file_list.blockSignals(False); self.file_count_label.setText(f"共 {len(files)} 个 TDMS 文件")
+        self.file_list.blockSignals(False); self.file_count_label.setText(tr("data.file_count", count=len(files)))
+        self._refresh_toolbar_files()
         self.cluster_panel.refresh_files()
         self.refresh_region_table()
         current_file = self.session.get("processing", {}).get("current_file", "")
@@ -872,19 +1101,22 @@ class MainWindow(QMainWindow):
         if self.blank_folder and self.blank_overlay_check.isChecked(): self.start_blank_reference()
 
     def update_file_item(self, item, path):
+        en = get_language() == "en_US"
         failure = self.unreadable_files.get(str(path.resolve()))
         if failure:
-            item.setText(f"⚠  {path.name} [无法读取]")
+            item.setText(f"⚠  {path.name} [{'Unreadable' if en else '无法读取'}]")
             item.setForeground(QColor("#EF5350"))
             item.setToolTip(f"{path}\n{failure}")
             return
         marks = (self.session or {}).get("file_marks", {})
         tag = marks.get(self.file_key(path), marks.get(path.name, "未标记"))
         validity = self.file_validity(path)
-        suffix = f" [{validity}]" if validity in ("有效", "无效") else ""
+        val_disp = {"有效": tr("cluster.validity_valid"), "无效": tr("cluster.validity_invalid"), "未判断": tr("cluster.validity_unmarked")}.get(validity, validity)
+        tag_disp = TAG_EN.get(tag, tag) if en else tag
+        suffix = f" [{val_disp}]" if validity in ("有效", "无效") else ""
         item.setText(f"{TAG_SYMBOLS.get(tag, '○')}  {path.name}{suffix}")
         item.setForeground(QColor(TAG_COLORS.get(tag, "#AAB2BD")))
-        item.setToolTip(f"{path}\n标记：{tag}\n文件判定：{validity}")
+        item.setToolTip(f"{path}\n{'Tag' if en else '标记'}: {tag_disp}\n{'Status' if en else '文件判定'}: {val_disp}")
 
     def file_validity(self, path):
         value = (self.session or {}).get("file_validity", {}).get(self.file_key(path), "未判断")
@@ -902,7 +1134,9 @@ class MainWindow(QMainWindow):
         self.update_file_item(self.file_list.item(row), path)
         self.cluster_panel.update_file_entry(row)
         self.cluster_panel.refresh_file_screening()
+        self._sync_toolbar_file_nav(row)
         self.schedule_session_save()
+        self.notify(f"{path.name} 已标为{validity}", 2500, kind="success" if validity == "有效" else "info")
 
     def export_valid_tdms(self):
         if self.tdms_export_worker is not None: return
@@ -995,6 +1229,38 @@ class MainWindow(QMainWindow):
         worker.signals.result.connect(lambda _=None, w=worker: self.workers.discard(w))
         worker.signals.error.connect(lambda _=None, w=worker: self.workers.discard(w))
 
+    def _refresh_toolbar_files(self):
+        self.toolbar_file_combo.blockSignals(True)
+        self.toolbar_file_combo.clear()
+        for path in self.files:
+            self.toolbar_file_combo.addItem(path.name)
+        self.toolbar_file_combo.blockSignals(False)
+        self._sync_toolbar_file_nav(self.file_list.currentRow())
+
+    def _sync_toolbar_file_nav(self, row=None):
+        if row is None:
+            row = self.file_list.currentRow()
+        count = len(self.files)
+        valid = 0 <= row < count
+        self.toolbar_file_combo.blockSignals(True)
+        self.toolbar_file_combo.setCurrentIndex(row if valid else -1)
+        self.toolbar_file_combo.setEnabled(count > 0)
+        self.toolbar_file_combo.blockSignals(False)
+        self.toolbar_prev_button.setEnabled(valid and row > 0)
+        self.toolbar_next_button.setEnabled(valid and row < count - 1)
+        self.toolbar_file_pos_label.setText(f"{row + 1 if valid else 0} / {count}")
+        path = self.files[row] if valid else None
+        validity = self.file_validity(path) if path else "未判断"
+        ready = (
+            path is not None and self.session is not None and not self.cluster_panel.loading
+            and self.current_path == path and self.current_values is not None
+            and str(path.resolve()) not in self.unreadable_files
+        )
+        self.toolbar_valid_button.setEnabled(ready)
+        self.toolbar_invalid_button.setEnabled(ready)
+        self.toolbar_valid_button.setChecked(validity == "有效")
+        self.toolbar_invalid_button.setChecked(validity == "无效")
+
     def on_trace_loaded(self, result):
         if result["token"] != self.load_token: return
         self.current_path = Path(result["path"]); self.current_values = result["values"]
@@ -1005,16 +1271,18 @@ class MainWindow(QMainWindow):
             processing = self.session.setdefault("processing", {})
             processing["current_file"] = self.file_key(self.current_path); processing["current_channel"] = self.current_channel.key
             self.schedule_session_save()
-        self.last_spectrum = None; self.peaks_label.setText("主要峰：正在计算…")
+        self.last_spectrum = None; self.peaks_label.setText("Top peaks: computing…" if get_language() == "en_US" else "主要峰：正在计算…")
         plot_item = self.spectrum_plot.getPlotItem(); plot_item.clear()
         canonical = dict(result); canonical.pop("token", None)
         self.cache[(str(self.current_path), self.current_channel.key)] = canonical; self.cache[(str(self.current_path), "AUTO")] = canonical
         while len(self.cache) > 6: self.cache.popitem(last=False)
         self.channel_combo.blockSignals(True); self.channel_combo.clear()
-        for channel in self.current_channels: self.channel_combo.addItem(channel.label, channel.key)
+        for channel in self.current_channels:
+            label = channel.label.replace(" 点", " pts") if get_language() == "en_US" else channel.label
+            self.channel_combo.addItem(label, channel.key)
         index = next((i for i, channel in enumerate(self.current_channels) if channel.key == self.current_channel.key), 0)
         self.channel_combo.setCurrentIndex(index); self.channel_combo.blockSignals(False)
-        self.overview_plot.setLabel("left", f"记录信号 ({self.current_channel.unit})"); self.detail_plot.setLabel("left", f"记录信号 ({self.current_channel.unit})")
+        self._update_y_axis_unit()
         x, y = minmax_envelope(self.current_values, self.current_channel.dt); self.overview_curve.setData(x, y)
         duration = max(0.0, (len(self.current_values) - 1) * self.current_channel.dt)
         self.overview_plot.setXRange(0, max(duration, 0.01), padding=0)
@@ -1029,9 +1297,17 @@ class MainWindow(QMainWindow):
             region = [0.0, min(10.0, duration)]
         self.region.setRegion((max(0, region[0]), min(duration, region[1])))
         self.load_current_mark()
-        self.overview_plot.setXRange(0, duration, padding=0); self.set_busy(False, f"已载入 {self.current_path.name} — {len(self.current_values):,} 点")
+        self.overview_plot.setXRange(0, duration, padding=0)
+        msg = (
+            f"Loaded {self.current_path.name} — {len(self.current_values):,} pts"
+            if get_language() == "en_US"
+            else f"已载入 {self.current_path.name} — {len(self.current_values):,} 点"
+        )
+        self.set_busy(False, msg)
         self.on_region_changed()
         self.update_snr_lines()
+        self.workspace.set_empty_state(False)
+        self._sync_toolbar_file_nav(self.file_list.currentRow())
 
     def on_channel_changed(self, index):
         if index >= 0 and self.current_path and self.current_channel:
@@ -1060,16 +1336,20 @@ class MainWindow(QMainWindow):
         self.snr_info_label.setVisible(bool(enabled))
         if not enabled:
             return
+        en = get_language() == "en_US"
         if self.current_values is None:
-            self.snr_info_label.setText("等待载入信号")
+            self.snr_info_label.setText("Waiting for signal" if en else "等待载入信号")
             return
         if self.trace_noise is None:
-            self.snr_info_label.setText("当前通道无法估计有效噪声")
+            self.snr_info_label.setText("Cannot estimate noise for this channel" if en else "当前通道无法估计有效噪声")
             return
 
         baseline, sigma = self.trace_noise
         unit = self.current_channel.unit
-        self.snr_info_label.setText(f"基线 {baseline:.6g} {unit}\n噪声 σ {sigma:.6g} {unit}")
+        self.snr_info_label.setText(
+            f"Baseline {baseline:.6g} {unit}\nNoise σ {sigma:.6g} {unit}"
+            if en else f"基线 {baseline:.6g} {unit}\n噪声 σ {sigma:.6g} {unit}"
+        )
         for multiplier, color in sorted(enabled.items()):
             level = baseline + multiplier * sigma
             if np.isfinite(level):
@@ -1104,10 +1384,6 @@ class MainWindow(QMainWindow):
         self.detail_view_box.set_interaction_mode(mode)
         for name, button in self.detail_mode_buttons.items():
             button.blockSignals(True); button.setChecked(name == mode); button.blockSignals(False)
-            button.setStyleSheet(
-                "QToolButton { border: 1px solid transparent; border-radius: 4px; padding: 2px; }"
-                "QToolButton:checked { background: #DCEBFA; border-color: #4A90E2; }"
-            )
 
     def on_detail_selection_finished(self, selection):
         if self.current_values is None or self.current_channel is None:
@@ -1199,12 +1475,28 @@ class MainWindow(QMainWindow):
         # Match the selection exactly so each drag keeps its width instead of
         # repeatedly adding plot padding or subtracting a sample interval.
         self.detail_plot.setXRange(start, max(start + dt, end), padding=0)
-        stats = trace_statistics(selected)
-        self.current_stats = stats
+        # Statistics are only needed when a region is saved; compute them lazily
+        # instead of on every drag event.
+        self._stats_cache = None
         if self.session is not None and self.current_path:
             self.session.setdefault("view_ranges", {})[self.file_key(self.current_path)] = [float(start), float(end)]
             self.schedule_session_save()
         self.schedule_spectrum()
+
+    def open_band_analysis(self):
+        if self.current_values is None or self.current_channel is None:
+            QMessageBox.information(self, "25频带分析", "请先加载数据并选择一个片段。")
+            return
+        i0, i1 = self.current_indices
+        dt = self.current_channel.dt
+        description = f"{self.current_path} | {i0*dt:.6f}–{i1*dt:.6f} s | {i1-i0:,} 点"
+        try:
+            dialog = BandViewDialog(self.current_values[i0:i1], dt, self.current_channel.unit, description, self)
+        except ValueError as exc:
+            QMessageBox.warning(self, "25频带分析", str(exc))
+            return
+        dialog.exec()
+        dialog.deleteLater()
 
     def schedule_spectrum(self):
         if self.current_values is not None: self.fft_timer.start(350)
@@ -1217,9 +1509,14 @@ class MainWindow(QMainWindow):
             i0, i1 = self.current_indices; values = self.current_values[i0:i1]
             interval = (i0 * self.current_channel.dt, (i1 - 1) * self.current_channel.dt)
         if len(values) < 16:
-            self.spectrum_info_label.setText("选中区间少于 16 个点，请扩大时间范围。"); return
+            self.spectrum_info_label.setText(
+                "Selection has fewer than 16 samples." if get_language() == "en_US" else "选中区间少于 16 个点，请扩大时间范围。"
+            )
+            return
         self.spectrum_token += 1; token = self.spectrum_token
-        self.spectrum_info_label.setText(f"正在计算 {self.fft_scope_combo.currentText()}频谱…")
+        self.spectrum_info_label.setText(
+            "Computing spectrum…" if get_language() == "en_US" else f"正在计算 {self.fft_scope_combo.currentText()}频谱…"
+        )
         worker = SpectrumWorker(token, values, self.current_channel.dt, self.spectrum_mode_combo.currentText(), self.window_combo.currentText(), self.current_channel.unit, interval)
         self.track_worker(worker)
         worker.signals.result.connect(self.on_spectrum_result); worker.signals.error.connect(self.on_worker_error); self.thread_pool.start(worker)
@@ -1228,25 +1525,32 @@ class MainWindow(QMainWindow):
         if result["token"] != self.spectrum_token: return
         self.last_spectrum = result
         start, end = result["interval"]
-        self.spectrum_info_label.setText(
-            f"{self.fft_scope_combo.currentText()}：{start:.5f}–{end:.5f} s  |  "
-            f"频率分辨率 {result['resolution']:.5g} Hz  |  奈奎斯特频率 {result['frequency'][-1]:.5g} Hz"
+        self.spectrum_info_label.setText(f"Δf {result['resolution']:.4g} Hz")
+        self.spectrum_info_label.setToolTip(
+            f"{self.fft_scope_combo.currentText()}：{start:.5f}–{end:.5f} s\n"
+            f"频率分辨率 {result['resolution']:.5g} Hz｜奈奎斯特频率 {result['frequency'][-1]:.5g} Hz"
         )
         self.update_peak_summary(); self.redraw_spectrum()
 
     def update_peak_summary(self):
+        en = get_language() == "en_US"
         if not self.last_spectrum:
-            self.peaks_label.setText("主要峰：尚未计算"); return
+            self.peaks_label.setText(tr("data.peaks_waiting")); return
         reference = self.blank_reference if self.blank_overlay_check.isChecked() else None
         parts = []
         for frequency, amplitude in self.last_spectrum["peaks"][:6]:
             text = f"{frequency:.4g} Hz ({amplitude:.3g})"
             if reference and reference["frequency"][0] <= frequency <= reference["frequency"][-1]:
                 baseline = float(np.exp(np.interp(np.log(frequency), np.log(reference["frequency"]), np.log(reference["median"]))))
-                if baseline > 0: text += f"，空白×{amplitude / baseline:.2g}"
-            if abs(frequency / 50 - round(frequency / 50)) < 0.015: text += " [疑似工频]"
+                if baseline > 0:
+                    text += f", blank×{amplitude / baseline:.2g}" if en else f"，空白×{amplitude / baseline:.2g}"
+            if abs(frequency / 50 - round(frequency / 50)) < 0.015:
+                text += " [50 Hz?]" if en else " [疑似工频]"
             parts.append(text)
-        self.peaks_label.setText("主要峰：" + ("；".join(parts) or "未找到"))
+        prefix = "Top peaks: " if en else "主要峰："
+        sep = "; " if en else "；"
+        empty = "None" if en else "未找到"
+        self.peaks_label.setText(prefix + (sep.join(parts) or empty))
 
     def edit_frequency_range(self):
         dialog = FrequencyRangeDialog(self.frequency_min_hz, self.frequency_max_hz, self)
@@ -1259,7 +1563,9 @@ class MainWindow(QMainWindow):
         item = self.spectrum_plot.getPlotItem(); item.clear()
         if item.legend is not None:
             item.legend.scene().removeItem(item.legend); item.legend = None
-        self.spectrum_plot.addLegend(offset=(10, 10), labelTextColor=self.plot_theme["foreground"])
+        show_blank = bool(self.blank_overlay_check.isChecked() and self.blank_reference)
+        if show_blank:
+            self.spectrum_plot.addLegend(offset=(10, 10), labelTextColor=self.plot_theme["foreground"])
         log_x, log_y = self.log_x_check.isChecked(), self.log_y_check.isChecked()
         self.spectrum_plot.setLogMode(x=log_x, y=log_y)
         minimum, maximum = self.frequency_min_hz, self.frequency_max_hz
@@ -1268,12 +1574,19 @@ class MainWindow(QMainWindow):
         def range_mask(frequency):
             return np.isfinite(frequency) & (frequency >= minimum) & (frequency <= maximum) & ((frequency > 0) if log_x else True)
 
+        label_style = {"font-size": "10pt", "font-family": "Arial, Microsoft YaHei UI, sans-serif"}
         if self.last_spectrum:
             mask = range_mask(self.last_spectrum["frequency"])
             f, y = display_spectrum(self.last_spectrum["frequency"][mask], self.last_spectrum["spectrum"][mask], log_x=log_x, log_y=log_y)
-            self.spectrum_plot.plot(f, y, pen=pg.mkPen(self.plot_theme["spectrum"], width=self.plot_line_width()), name="当前数据")
-            self.spectrum_plot.setLabel("left", f"频谱 ({self.last_spectrum['y_unit']})")
-        if self.blank_overlay_check.isChecked() and self.blank_reference:
+            self.spectrum_plot.plot(
+                f, y,
+                pen=pg.mkPen(self.plot_theme["spectrum"], width=self.plot_line_width()),
+                name=("当前" if show_blank else None),
+            )
+            y_kind = "PSD" if "Welch" in self.spectrum_mode_combo.currentText() else ("Amplitude" if get_language() == "en_US" else "幅值")
+            y_unit = self.last_spectrum.get("y_unit", "")
+            self.spectrum_plot.setLabel("left", f"{y_kind} ({y_unit})" if y_unit else y_kind, **label_style)
+        if show_blank:
             ref = self.blank_reference; color = QColor(self.plot_theme["blank"])
             mask = range_mask(ref["frequency"])
             low = self.spectrum_plot.plot(ref["frequency"][mask], ref["q25"][mask], pen=pg.mkPen(color, width=self.plot_line_width()))
@@ -1308,18 +1621,28 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"空白参考已完成：均匀抽取 {len(result['files'])} 个文件", 7000)
         self.update_peak_summary(); self.redraw_spectrum()
 
+    def _current_tag_key(self):
+        return self.tag_combo.currentData() or self.tag_combo.currentText()
+
+    def _set_tag_key(self, tag):
+        idx = self.tag_combo.findData(tag)
+        if idx >= 0:
+            self.tag_combo.setCurrentIndex(idx)
+        else:
+            self.tag_combo.setCurrentText(tag)
+
     def load_current_mark(self):
         if not self.session or not self.current_path: return
         key = self.file_key(self.current_path)
         self.tag_combo.blockSignals(True); self.note_edit.blockSignals(True)
-        self.tag_combo.setCurrentText(self.session.get("file_marks", {}).get(key, self.session.get("file_marks", {}).get(self.current_path.name, "未标记")))
+        self._set_tag_key(self.session.get("file_marks", {}).get(key, self.session.get("file_marks", {}).get(self.current_path.name, "未标记")))
         self.note_edit.setPlainText(self.session.get("file_notes", {}).get(key, self.session.get("file_notes", {}).get(self.current_path.name, "")))
         self.tag_combo.blockSignals(False); self.note_edit.blockSignals(False)
 
     def on_current_mark_edited(self, *_):
         if not self.session or not self.current_path: return
         key = self.file_key(self.current_path)
-        self.session.setdefault("file_marks", {})[key] = self.tag_combo.currentText()
+        self.session.setdefault("file_marks", {})[key] = self._current_tag_key()
         self.session.setdefault("file_notes", {})[key] = self.note_edit.toPlainText().strip()
         row = self.file_list.currentRow()
         if 0 <= row < len(self.files): self.update_file_item(self.file_list.item(row), self.current_path)
@@ -1329,15 +1652,21 @@ class MainWindow(QMainWindow):
         if not self.session or not self.current_path: return
         self.on_current_mark_edited()
         self.save_session_now()
-        if not silent: self.statusBar().showMessage(f"已保存：{self.current_path.name} → {self.tag_combo.currentText()}", 3500)
+        if not silent:
+            msg = (
+                f"Saved: {self.current_path.name} → {self.tag_combo.currentText()}"
+                if get_language() == "en_US"
+                else f"已保存：{self.current_path.name} → {self.tag_combo.currentText()}"
+            )
+            self.notify(msg, 3500)
 
     def quick_tag(self, tag):
-        self.tag_combo.setCurrentText(tag); self.save_current_mark()
+        self._set_tag_key(tag); self.save_current_mark()
 
     def add_current_region(self):
         if not self.session or not self.current_path or self.current_values is None: return
-        i0, i1 = self.current_indices; tag = self.tag_combo.currentText()
-        if tag == "未标记": tag = "候选"; self.tag_combo.setCurrentText(tag)
+        i0, i1 = self.current_indices; tag = self._current_tag_key()
+        if tag == "未标记": tag = "候选"; self._set_tag_key(tag)
         self.save_current_mark(silent=True)
         region_id = uuid.uuid4().hex[:12]
         snapshot_folder = snapshots_dir(str(self.data_folder))
@@ -1369,7 +1698,7 @@ class MainWindow(QMainWindow):
         self.combined_plot_pixmap(record).save(str(combined_path), "PNG")
         self.session.setdefault("regions", []).append(record)
         self.save_session_now(); self.refresh_region_table()
-        self.statusBar().showMessage(f"已保存候选区间：{record['start_s']:.4f}–{record['end_s']:.4f} s", 5000)
+        self.notify(f"已保存候选区间：{record['start_s']:.4f}–{record['end_s']:.4f} s", 5000)
 
     def refresh_region_table(self):
         regions = (self.session or {}).get("regions", []); self.region_table.setRowCount(len(regions))
@@ -1422,8 +1751,10 @@ class MainWindow(QMainWindow):
         i0, i1 = self.current_indices; values = self.current_values[i0:i1]
         with open(path, "w", newline="", encoding="utf-8-sig") as handle:
             writer = csv.writer(handle); writer.writerow(["time_s", f"signal_{self.current_channel.unit}"])
-            for index, value in enumerate(values, i0): writer.writerow([index * self.current_channel.dt, value])
-        self.statusBar().showMessage(f"已导出 {len(values):,} 点：{path}", 6000)
+            # Same values as the former per-row loop, written by csv's C loop.
+            times = (np.arange(i0, i0 + len(values), dtype=np.float64) * self.current_channel.dt).tolist()
+            writer.writerows(zip(times, np.asarray(values, dtype=np.float64).tolist()))
+        self.notify(f"已导出 {len(values):,} 点：{path}", 6000, toast=f"已导出 {len(values):,} 点 CSV")
 
     def export_plot_pixmap(self, kind):
         if kind == "spectrum":
@@ -1433,7 +1764,7 @@ class MainWindow(QMainWindow):
                                  ylabel=f"{label} ({unit})" if unit else label,
                                  log_x=self.log_x_check.isChecked(), log_y=self.log_y_check.isChecked())
         unit = getattr(self.current_channel, "unit", "")
-        label = "Current" if unit in ("A", "mA", "uA", "µA", "μA", "nA", "pA") else "Signal"
+        label = "Current"
         return figure_pixmap(self.overview_plot if kind == "overview" else self.detail_plot,
                              xlabel="Time (s)", ylabel=f"{label} ({unit})" if unit else label,
                              threshold_lines=self.snr_lines)
@@ -1486,7 +1817,7 @@ class MainWindow(QMainWindow):
         output = Path(folder); basename = unique_export_basename(output, region_export_basename(region), ("combined",))
         path = output / f"{basename}_combined.png"
         self.combined_plot_pixmap(region).save(str(path), "PNG")
-        self.statusBar().showMessage(f"全局—局部组合图已导出：{path}", 6000)
+        self.notify(f"全局—局部组合图已导出：{path}", 6000, toast="组合图已导出")
 
     def export_current_images(self):
         if self.current_path is None: return
@@ -1508,7 +1839,7 @@ class MainWindow(QMainWindow):
         self.export_plot_pixmap("time").save(str(output / f"{basename}_time.png"), "PNG")
         self.export_plot_pixmap("spectrum").save(str(output / f"{basename}_spectrum.png"), "PNG")
         self.combined_plot_pixmap(export_region).save(str(output / f"{basename}_combined.png"), "PNG")
-        self.statusBar().showMessage(f"当前图像及组合图已导出到 {output}", 6000)
+        self.notify(f"当前图像及组合图已导出到 {output}", 6000, toast="当前图像及组合图已导出")
 
     def export_results(self):
         regions = list((self.session or {}).get("regions", []))
@@ -1694,18 +2025,29 @@ class MainWindow(QMainWindow):
         if name in PLOT_THEMES: self.plot_theme = dict(PLOT_THEMES[name])
         else:
             name = "自定义"; self.plot_theme.update(self.settings.get("custom_theme", {}))
-        self.theme_combo.blockSignals(True); self.theme_combo.setCurrentText(name); self.theme_combo.blockSignals(False)
+        self.theme_combo.blockSignals(True)
+        idx = self.theme_combo.findData(name)
+        if idx >= 0:
+            self.theme_combo.setCurrentIndex(idx)
+        else:
+            self.theme_combo.setCurrentText(name)
+        self.theme_combo.blockSignals(False)
 
     def on_theme_changed(self, name):
-        if name in PLOT_THEMES:
-            self.plot_theme = dict(PLOT_THEMES[name]); self.settings["theme_name"] = name; self._save_settings(); self.apply_plot_theme()
+        canonical = name if name in PLOT_THEMES else next((k for k, v in THEME_EN.items() if v == name), name)
+        if canonical in PLOT_THEMES:
+            self.plot_theme = dict(PLOT_THEMES[canonical]); self.settings["theme_name"] = canonical; self._save_settings(); self.apply_plot_theme()
 
     def choose_color(self, key):
         color = QColorDialog.getColor(QColor(self.plot_theme[key]), self, f"选择{self.color_buttons[key].text()}颜色")
         if not color.isValid(): return
         self.plot_theme[key] = color.name()
         if key == "background": self.plot_theme["foreground"] = "#F4F7FA" if color.lightness() < 145 else "#263238"
-        self.theme_combo.blockSignals(True); self.theme_combo.setCurrentText("自定义"); self.theme_combo.blockSignals(False)
+        self.theme_combo.blockSignals(True)
+        idx = self.theme_combo.findData("自定义")
+        if idx >= 0:
+            self.theme_combo.setCurrentIndex(idx)
+        self.theme_combo.blockSignals(False)
         self.settings["theme_name"] = "自定义"; self.settings["custom_theme"] = self.plot_theme; self._save_settings(); self.apply_plot_theme()
 
     def plot_line_width(self):
@@ -1717,22 +2059,243 @@ class MainWindow(QMainWindow):
         self._save_settings()
         self.apply_plot_theme()
 
+    def toggle_theme_mode(self):
+        is_dark = QColor(self.plot_theme["background"]).lightness() < 128
+        target = "浅色" if is_dark else "深色高对比（推荐）"
+        def _switch():
+            idx = self.theme_combo.findData(target)
+            if idx >= 0:
+                self.theme_combo.setCurrentIndex(idx)
+            else:
+                self.theme_combo.setCurrentText(target)
+        animate_theme_transition(
+            self,
+            self.theme_icon_button,
+            _switch,
+        )
+
     def apply_plot_theme(self):
         theme = self.plot_theme
+        is_dark = QColor(theme["background"]).lightness() < 128
+        target_mode = "dark" if is_dark else "light"
+        app = QApplication.instance()
+        if app is not None and current_ui_mode() != target_mode:
+            apply_app_theme(app, target_mode)
+        if hasattr(self, "theme_icon_button"):
+            self.theme_icon_button.setText("☀" if is_dark else "☾")
+        self.workspace.set_dark_mode(is_dark)
+        icon_color = theme_tokens(target_mode)["ink_2"]
+        for mode, button in self.detail_mode_buttons.items():
+            button.setIcon(mode_icon(mode, icon_color))
+        grid_alpha = 0.10 if is_dark else 0.12
+        frame_color = "#B4C2BE" if is_dark else "#111514"
+        frame_pen = pg.mkPen(frame_color, width=1.4)
+        tick_pen = pg.mkPen(theme["foreground"], width=1.0)
+        viewport_bg = "#090D0C" if is_dark else "#FAFBFA"
         for plot in (self.overview_plot, self.detail_plot, self.spectrum_plot):
+            plot.setTitle(None)
             plot.setBackground(theme["background"])
-            plot.showGrid(x=self.grid_check.isChecked(), y=self.grid_check.isChecked(), alpha=0.18)
+            plot.getViewBox().setBackgroundColor(viewport_bg)
+            plot.showGrid(x=self.grid_check.isChecked(), y=self.grid_check.isChecked(), alpha=grid_alpha)
             for axis_name in ("left", "bottom"):
-                axis = plot.getAxis(axis_name); axis.setTextPen(theme["foreground"]); axis.setPen(theme["foreground"]); axis.label.setDefaultTextColor(QColor(theme["foreground"]))
-        self.overview_plot.setTitle("完整数据总览", color=theme["foreground"]); self.detail_plot.setTitle("局部波形", color=theme["foreground"]); self.spectrum_plot.setTitle("傅里叶变换 / 功率谱", color=theme["foreground"])
+                axis = plot.getAxis(axis_name)
+                axis.setTextPen(tick_pen)
+                axis.setPen(frame_pen)
+                axis.setTickPen(frame_pen)
+                axis.label.setDefaultTextColor(QColor(theme["foreground"]))
+            for axis_name in ("top", "right"):
+                plot.getAxis(axis_name).setPen(frame_pen)
         self.overview_curve.setPen(pg.mkPen(theme["time"], width=self.plot_line_width())); self.detail_curve.setPen(pg.mkPen(theme["time"], width=self.plot_line_width()))
         region = QColor(theme["region"]); fill = QColor(region); fill.setAlpha(48)
         for line in self.region.lines: line.setPen(pg.mkPen(region, width=1.3)); line.setHoverPen(pg.mkPen(region.lighter(135), width=2))
         self.region.setBrush(fill)
         for key, button in self.color_buttons.items():
             color = QColor(theme[key]); text = "#000000" if color.lightness() > 145 else "#FFFFFF"
-            button.setStyleSheet(f"background:{color.name()};color:{text};border:1px solid #777;padding:4px")
+            button.setStyleSheet(f"QPushButton#Swatch {{ background:{color.name()}; color:{text}; }}")
         self.redraw_spectrum()
+
+    def _update_y_axis_unit(self):
+        unit = self.current_channel.unit if self.current_channel is not None else ""
+        factor_pa = current_factor(unit) if unit else None
+        scale_to_na = (factor_pa / 1000.0) if factor_pa is not None else None
+        use_na = scale_to_na is not None and 1e-4 <= scale_to_na <= 1e4
+        axis_title = "Current" if get_language() == "en_US" else "电流"
+        unit_label = "nA" if use_na else (unit or "nA")
+        scale = scale_to_na if use_na else 1.0
+        label_style = {"font-size": "10pt", "font-family": "Arial, Microsoft YaHei UI, sans-serif"}
+        for plot in (self.overview_plot, self.detail_plot):
+            plot.getAxis("left").setScale(scale)
+            plot.setLabel("left", f"{axis_title} ({unit_label})", **label_style)
+
+    def open_instrument_dialog(self):
+        dialog = InstrumentProfileDialog(self.instrument_profile, self)
+        if dialog.exec() != QDialog.Accepted:
+            return
+        self.instrument_profile = dialog.profile()
+        self.instrument_profile.apply()
+        self.settings["instrument_profile"] = self.instrument_profile.to_dict()
+        self._save_settings()
+        summary = tr("instrument.summary", name=self.instrument_profile.name, gain=self.instrument_profile.voltage_to_pa)
+        self.instrument_action.setToolTip(summary)
+        self._update_y_axis_unit()
+        self.cluster_panel.refresh_calibration()
+        self.notify(summary, toast=summary)
+
+    def toggle_language(self):
+        new_lang = "en_US" if get_language() == "zh_CN" else "zh_CN"
+        set_language(new_lang)
+        self.settings["language"] = new_lang
+        self._save_settings()
+        self.apply_language()
+
+    def apply_language(self):
+        self.setWindowTitle(tr("app.title"))
+        self.language_button.setText("EN" if get_language() == "zh_CN" else "中文")
+        self.language_button.setToolTip(tr("toolbar.language_tip"))
+        self.tools_menu_button.setToolTip(tr("toolbar.tools_tip"))
+        self.theme_icon_button.setToolTip(tr("toolbar.theme_tip"))
+        self.workspace.retranslate()
+        self.band_analysis_action.setText(tr("toolbar.band_analysis"))
+        self.band_analysis_action.setToolTip(tr("toolbar.band_analysis_tip"))
+        self.instrument_action.setText(tr("toolbar.instrument"))
+        self.instrument_action.setToolTip(tr("toolbar.instrument_tip"))
+        self.toolbar_prev_button.setToolTip(tr("data.prev_file"))
+        self.toolbar_next_button.setToolTip(tr("data.next_file"))
+        self.toolbar_file_combo.setPlaceholderText(tr("data.no_files"))
+        self.toolbar_valid_button.setText(tr("cluster.valid"))
+        self.toolbar_invalid_button.setText(tr("cluster.invalid"))
+        self.controls.setTabText(0, tr("tabs.data"))
+        self.controls.setTabText(1, tr("tabs.screening"))
+        self.controls.setTabText(2, tr("tabs.cluster"))
+        self.detail_plot.setToolTip(tr("plot.detail_tip"))
+        for mode, tip_key in (("time", "plot.mode_time"), ("y", "plot.mode_y"), ("xy", "plot.mode_xy")):
+            self.detail_mode_buttons[mode].setToolTip(tr(tip_key))
+        self.frequency_range_button.setText(tr("plot.freq_range_btn"))
+
+        # Data tab groups, labels, buttons, checkboxes, segmented controls
+        self.data_group.setTitle(tr("data.source_group"))
+        self.data_folder_btn.setText(tr("data.choose"))
+        self.blank_folder_btn.setText(tr("data.choose"))
+        self.file_count_label.setText(
+            tr("data.file_count", count=len(self.files)) if self.files else tr("data.no_files")
+        )
+        self.prev_button.setText(tr("data.prev_file"))
+        self.next_button.setText(tr("data.next_file"))
+        self.time_group.setTitle(tr("data.time_group"))
+        self.start_time_spin.setToolTip(tr("data.start_tip"))
+        self.end_time_spin.setToolTip(tr("data.end_tip"))
+        self.duration_time_spin.setToolTip(tr("data.duration_tip"))
+        self.snr_group.setTitle(tr("data.snr_group"))
+        self.snr_custom_check.setText(tr("data.snr_custom"))
+        self.settings_group.setTitle(tr("data.spectrum_group"))
+        self.fft_scope_combo.set_display_labels([tr("data.fft_local"), tr("data.fft_full")])
+        self.window_combo.setItemText(3, "Rectangular" if get_language() == "en_US" else "矩形窗")
+        for i, key in enumerate(THEME_KEYS):
+            self.theme_combo.setItemText(i, THEME_EN[key] if get_language() == "en_US" else key)
+        for i, tag in enumerate(TAGS):
+            self.tag_combo.setItemText(i, TAG_EN[tag] if get_language() == "en_US" else tag)
+        for i, channel in enumerate(self.current_channels):
+            if i < self.channel_combo.count():
+                label = channel.label.replace(" 点", " pts") if get_language() == "en_US" else channel.label
+                self.channel_combo.setItemText(i, label)
+        for row, path in enumerate(self.files):
+            if row < self.file_list.count():
+                self.update_file_item(self.file_list.item(row), path)
+        self.update_peak_summary()
+        self.update_snr_lines()
+        self.log_x_check.setText(tr("data.log_x"))
+        self.log_y_check.setText(tr("data.log_y"))
+        self.blank_overlay_check.setText(tr("data.blank_overlay"))
+        self.grid_check.setText(tr("data.theme_grid_check"))
+        self.export_csv_button.setText(tr("data.export_csv"))
+        self.export_image_button.setText(tr("data.export_image"))
+        self.export_combined_button.setText(tr("data.export_combined"))
+        self.theme_group.setTitle(tr("data.theme_group"))
+        self.theme_toggle_button.setText(
+            tr("data.theme_toggle_hide") if self.theme_toggle_button.isChecked() else tr("data.theme_toggle_show")
+        )
+        for key, i18n_key in (("background", "data.color_bg"), ("time", "data.color_time"), ("spectrum", "data.color_spectrum"), ("blank", "data.color_blank")):
+            if key in self.color_buttons:
+                self.color_buttons[key].setText(tr(i18n_key))
+        if not self.last_spectrum:
+            self.peaks_label.setText(tr("data.peaks_waiting"))
+
+        # Screening tab
+        self.session_group.setTitle(tr("screening.session_group"))
+        self.mark_group.setTitle(tr("screening.current_file"))
+        self.note_edit.setPlaceholderText(tr("screening.note_placeholder"))
+        self.save_progress_button.setText(tr("screening.save_progress"))
+        self.save_session_as_button.setText(tr("screening.save_as"))
+        self.open_session_button.setText(tr("screening.open_session"))
+        self.save_mark_button.setText(tr("screening.save_mark"))
+        self.add_region_button.setText(tr("screening.save_region"))
+        self.regions_heading_label.setText(tr("screening.saved_regions"))
+        self.region_table.setHorizontalHeaderLabels([
+            tr("screening.col_file"), tr("screening.col_start"), tr("screening.col_end"),
+            tr("screening.col_tag"), tr("screening.col_note"),
+        ])
+        self.region_table.setToolTip(tr("screening.hint"))
+        self.delete_region_button.setText(tr("screening.delete_region"))
+        self.export_selected_button.setText(tr("screening.export_selected"))
+        self.export_results_button.setText(tr("screening.export_all"))
+        self.dataset_button.setText(tr("screening.dataset_btn"))
+        if self.session is None:
+            self.session_status_label.setText(tr("screening.no_session"))
+        else:
+            self.update_session_status()
+
+        for label, key in self._ui_labels:
+            label.setText(tr(key))
+
+        # Plot axes
+        label_style = {"font-size": "10pt", "font-family": "Arial, Microsoft YaHei UI, sans-serif"}
+        self.overview_plot.setLabel("bottom", tr("plot.time_axis"), **label_style)
+        self.detail_plot.setLabel("bottom", tr("plot.time_axis"), **label_style)
+        self.spectrum_plot.setLabel("bottom", tr("plot.freq_axis"), **label_style)
+        if not self.last_spectrum:
+            self.spectrum_plot.setLabel("left", tr("plot.amp_axis"), **label_style)
+        if not self.files:
+            self.statusBar().showMessage(tr("status.no_folder"))
+
+        self.welcome_view.retranslate()
+        self.cluster_panel.retranslate()
+        self._update_y_axis_unit()
+        self.apply_plot_theme()
+
+    def dragEnterEvent(self, event):
+        mime = event.mimeData()
+        if mime.hasUrls():
+            for url in mime.urls():
+                if url.isLocalFile():
+                    path = Path(url.toLocalFile())
+                    if path.is_dir() or path.suffix.lower() in (".tdms", ".json"):
+                        event.acceptProposedAction()
+                        return
+        event.ignore()
+
+    def dropEvent(self, event):
+        for url in event.mimeData().urls():
+            if not url.isLocalFile():
+                continue
+            path = Path(url.toLocalFile())
+            if path.is_dir():
+                self.open_data_folder(path)
+                event.acceptProposedAction()
+                return
+            if path.suffix.lower() == ".json" and path.is_file():
+                self.open_session_path(path)
+                event.acceptProposedAction()
+                return
+            if path.suffix.lower() == ".tdms" and path.is_file():
+                self.open_data_folder(path.parent)
+                resolved = path.resolve()
+                for row, candidate in enumerate(self.files):
+                    if candidate.resolve() == resolved:
+                        self.file_list.setCurrentRow(row)
+                        break
+                event.acceptProposedAction()
+                return
+        event.ignore()
 
     def capture_processing_state(self):
         if self.session is None: return
@@ -1769,11 +2332,17 @@ class MainWindow(QMainWindow):
     def update_session_status(self, pending=False):
         if not hasattr(self, "session_status_label") or not self.session:
             return
-        name = self.session.get("session_name") or (self.data_folder.name if self.data_folder else "默认会话")
+        name = self.session.get("session_name") or (self.data_folder.name if self.data_folder else "Default")
         updated = self.session.get("updated_at", "")
-        saved_text = "等待自动保存" if pending else (updated.replace("T", " ") if updated else "尚未保存")
+        saved_text = tr("screening.pending_save") if pending else (updated.replace("T", " ") if updated else tr("screening.not_saved"))
         self.session_status_label.setText(
-            f"会话：{name} ｜ 已处理 {self.processed_file_count()}/{len(self.files)} ｜ {saved_text}"
+            tr(
+                "screening.session_fmt",
+                name=name,
+                done=self.processed_file_count(),
+                total=len(self.files),
+                saved=saved_text,
+            )
         )
 
     def schedule_session_save(self, *_):
@@ -1794,7 +2363,10 @@ class MainWindow(QMainWindow):
             return False
 
     def set_busy(self, busy, message):
-        self.progress.setRange(0, 0 if busy else 1); self.progress.setValue(0 if busy else 1); self.statusBar().showMessage(message)
+        self.progress.setRange(0, 0 if busy else 1)
+        self.progress.setValue(0)
+        self.progress.setVisible(bool(busy))
+        self.statusBar().showMessage(message)
 
     def on_worker_error(self, details):
         self.set_busy(False, "操作失败"); short = details.strip().splitlines()[-1] if details.strip() else "未知错误"

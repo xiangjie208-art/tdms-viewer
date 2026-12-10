@@ -4,6 +4,13 @@ All notable changes are documented here. This project follows semantic versionin
 
 ## [Unreleased]
 
+- Redesigned the interface with a unified theme (`theme.py`): cool-neutral chrome, card panels, monochrome controls and a single amber accent matching the overview selection; restyled inputs, tables, lists, scroll bars, tooltips and the status bar.
+- Added responsive motion: a gliding tab indicator with page cross-fade, fade-in for the main window and dialogs, a fade when the configuration panel is re-expanded, and short toast confirmations for saves, validity marks and exports.
+- Re-tuned file-tag colours for legibility on light surfaces and harmonised the 25-band analysis plots with the new palette.
+- Sped up spectra with multithreaded SciPy FFTs, batched Welch segments and `reduceat`-based spectrum binning; selection statistics are now computed only when a region is saved.
+- Cached file keys so autosave and status refreshes no longer resolve every file path on each selection change, and stopped registering the system YaHei font file at start-up.
+- Wrote CSV exports in bulk and reused a loaded trace across consecutive regions from the same file.
+
 ## [2.13.0] - 2026-10-20
 
 - Added valid/invalid file screening on the clustering page, with session persistence, file-list labels, and folder-level review counts.

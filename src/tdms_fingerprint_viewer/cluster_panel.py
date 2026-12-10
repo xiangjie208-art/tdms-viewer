@@ -10,10 +10,12 @@ from PySide6.QtWidgets import (
 )
 from .clustering import automatic_maximum_amplitude, event_candidates, find_clusters
 from .core import minmax_envelope, load_trace
-from .units import CURRENT_TO_PA, VOLTAGE_TO_PA, VOLTAGE_UNITS, current_factor
+from .i18n import get_language, tr
+from .units import CURRENT_TO_PA, VOLTAGE_TO_PA, VOLTAGE_UNITS, current_factor, get_voltage_to_pa
 from .widgets import WheelSafeComboBox as QComboBox
 from .widgets import WheelSafeDoubleSpinBox as QDoubleSpinBox
 from .widgets import WheelSafeSpinBox as QSpinBox
+from .theme import set_variant
 
 
 def file_stamp(path):
@@ -139,16 +141,16 @@ class ClusterPanel(QWidget):
         self.batch_cache = {}
         self.file_annotations = {}
         self.restoring_parameters = False
-        layout = QVBoxLayout(self)
+        layout = QVBoxLayout(self); layout.setContentsMargins(2, 4, 4, 4); layout.setSpacing(5)
         file_row = QHBoxLayout(); layout.addLayout(file_row)
-        self.previous_file_button = QPushButton("上一文件")
+        self.previous_file_button = QPushButton(tr("cluster.prev_file"))
         self.file_combo = QComboBox()
         self.file_combo.setMinimumWidth(0)
         self.file_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-        self.file_combo.setMinimumContentsLength(12)
-        self.file_combo.setPlaceholderText("未载入数据文件夹")
+        self.file_combo.setMinimumContentsLength(8)
+        self.file_combo.setPlaceholderText(tr("cluster.no_folder"))
         self.file_combo.setAccessibleName("选择 TDMS 文件")
-        self.next_file_button = QPushButton("下一文件")
+        self.next_file_button = QPushButton(tr("cluster.next_file"))
         self.file_position_label = QLabel("0 / 0")
         file_row.addWidget(self.previous_file_button)
         file_row.addWidget(self.file_combo, 1)
@@ -162,8 +164,8 @@ class ClusterPanel(QWidget):
         self.file_validity_label = QLabel("文件判定：未判断")
         review_row.addWidget(self.file_validity_label, 1)
         self.validity_group = QButtonGroup(self)
-        self.valid_file_button = QPushButton("有效")
-        self.invalid_file_button = QPushButton("无效")
+        self.valid_file_button = QPushButton(tr("cluster.valid"))
+        self.invalid_file_button = QPushButton(tr("cluster.invalid"))
         for button, value, color, background in (
             (self.valid_file_button, "有效", "#256C46", "#E5F3EB"),
             (self.invalid_file_button, "无效", "#A33232", "#FBE9E7"),
@@ -171,7 +173,7 @@ class ClusterPanel(QWidget):
             button.setCheckable(True)
             button.setAccessibleName(f"将当前完整文件标为{value}")
             button.setStyleSheet(
-                f"QPushButton:checked {{ color: {color}; background: {background}; border: 1px solid {color}; }}"
+                f"QPushButton:checked {{ color: {color}; background: {background}; border: 1px solid {color}; font-weight: 600; }}"
             )
             button.clicked.connect(lambda _=False, status=value: window.set_current_file_validity(status))
             self.validity_group.addButton(button)
@@ -179,7 +181,7 @@ class ClusterPanel(QWidget):
         export_row = QHBoxLayout(); layout.addLayout(export_row)
         self.file_screening_summary = QLabel("有效 0｜无效 0｜未判断 0")
         self.file_screening_summary.setWordWrap(True)
-        self.export_valid_button = QPushButton("导出有效 TDMS…")
+        self.export_valid_button = QPushButton(tr("cluster.export_valid"))
         self.export_valid_button.clicked.connect(window.export_valid_tdms)
         export_row.addWidget(self.file_screening_summary, 1)
         export_row.addWidget(self.export_valid_button)
@@ -188,42 +190,64 @@ class ClusterPanel(QWidget):
         self.file_export_status.hide()
         layout.addWidget(self.file_export_status)
         self.refresh_files()
+
+        # Basic parameters (always visible)
         form = QFormLayout(); layout.addLayout(form)
+        self._form_labels = {}
         self.unit_label = QLabel("未载入通道")
-        form.addRow("幅值单位", self.unit_label)
+        self._add_form_row(form, "cluster.unit_row", self.unit_label)
         self.scope = QComboBox(); self.scope.addItems(["当前完整文件", "当前框选区间"])
-        form.addRow("分析范围", self.scope)
+        self._add_form_row(form, "cluster.scope_row", self.scope)
         self.baseline_mode = QComboBox(); self.baseline_mode.addItems(["自动（分析范围中位数）", "手动固定基线"])
-        form.addRow("基线方式", self.baseline_mode)
-        self.baseline = self.spin(-1e12, 1e12, 0, 6)
-        self.baseline.setEnabled(False); form.addRow("基线值（pA）", self.baseline)
-        self.amplitude = self.spin(1e-6, 1e12, 15, 6)
-        form.addRow("高于基线的幅值（pA）", self.amplitude)
+        self._add_form_row(form, "cluster.baseline_mode_row", self.baseline_mode)
+        self.baseline = self.spin(-1e12, 1e12, 0, 2, step=1.0)
+        self.baseline.setEnabled(False)
+        self._add_form_row(form, "cluster.baseline_row", self.baseline)
+        self.amplitude = self.spin(1e-4, 1e12, 15, 2, step=1.0)
+        self._add_form_row(form, "cluster.amplitude_row", self.amplitude)
+
+        # Collapsible advanced parameters
+        self.advanced_toggle = QPushButton(tr("cluster.advanced_show"))
+        set_variant(self.advanced_toggle, "ghost")
+        self.advanced_toggle.setCheckable(True)
+        self.advanced_toggle.setChecked(False)
+        self.advanced_toggle.setStyleSheet("QPushButton { text-align: left; padding: 3px 4px; }")
+        self.advanced_toggle.toggled.connect(self._toggle_advanced)
+        layout.addWidget(self.advanced_toggle)
+
+        self.advanced_box = QWidget()
+        adv_form = QFormLayout(self.advanced_box)
+        adv_form.setContentsMargins(6, 2, 0, 2)
         self.maximum_mode = QComboBox()
         self.maximum_mode.addItems(["自动（极端离群值）", "手动设置"])
         self.maximum_mode.setToolTip("自动模式在峰幅值的对数尺度上使用 Q3 + 3×IQR 识别极端离群峰。")
-        form.addRow("最大峰限制", self.maximum_mode)
-        self.max_amplitude = self.spin(1e-6, 1e12, 1000, 6)
+        self._add_form_row(adv_form, "cluster.max_mode_row", self.maximum_mode)
+        self.max_amplitude = self.spin(1e-4, 1e12, 1000, 2, step=10.0)
         self.max_amplitude.setEnabled(False)
         self.max_amplitude.setToolTip("自动统计少于 20 个候选峰时采用此上限。")
-        form.addRow("手动最大峰幅值（pA）", self.max_amplitude)
-        self.width = self.spin(0.001, 10000, 40, 3); self.width.setSuffix(" ms")
-        form.addRow("高斯窗宽（FWHM）", self.width)
-        self.threshold = self.spin(0.000001, 0.999999, 0.1, 6)
-        form.addRow("分簇阈值", self.threshold)
+        self._add_form_row(adv_form, "cluster.max_amp_row", self.max_amplitude)
+        self.width = self.spin(0.001, 10000, 40, 2, step=5.0); self.width.setSuffix(" ms")
+        self._add_form_row(adv_form, "cluster.fwhm_row", self.width)
+        self.threshold = self.spin(0.001, 0.999, 0.1, 3, step=0.05)
+        self._add_form_row(adv_form, "cluster.threshold_row", self.threshold)
         self.min_peaks = QSpinBox(); self.min_peaks.setRange(1, 1_000_000); self.min_peaks.setValue(1)
         self.min_peaks.setKeyboardTracking(False)
         self.min_peaks.setToolTip("峰数达到此值的簇进入候选列表。")
-        form.addRow("簇内最少峰数", self.min_peaks)
-        self.window_label = QLabel(); form.addRow("采样点换算", self.window_label)
-        self.run_button = QPushButton("预览寻簇")
+        self._add_form_row(adv_form, "cluster.min_peaks_row", self.min_peaks)
+        self.window_label = QLabel()
+        self._add_form_row(adv_form, "cluster.samples_row", self.window_label)
+        self.advanced_box.hide()
+        layout.addWidget(self.advanced_box)
+
+        self.run_button = QPushButton(tr("cluster.preview"))
+        set_variant(self.run_button, "primary")
         self.run_button.setEnabled(False)
         self.run_button.clicked.connect(self.start); layout.addWidget(self.run_button)
         batch_row = QHBoxLayout(); layout.addLayout(batch_row)
-        self.batch_button = QPushButton("文件夹一键寻簇")
+        self.batch_button = QPushButton(tr("cluster.batch"))
         self.batch_button.setToolTip("按当前参数分析文件夹内全部 TDMS 完整记录。")
         self.batch_button.setEnabled(False); self.batch_button.clicked.connect(self.start_batch)
-        self.cancel_batch_button = QPushButton("停止")
+        self.cancel_batch_button = QPushButton(tr("cluster.stop"))
         self.cancel_batch_button.setEnabled(False); self.cancel_batch_button.clicked.connect(self.cancel_batch)
         batch_row.addWidget(self.batch_button, 1); batch_row.addWidget(self.cancel_batch_button)
         self.batch_progress = QProgressBar(); self.batch_progress.setVisible(False); layout.addWidget(self.batch_progress)
@@ -233,7 +257,10 @@ class ClusterPanel(QWidget):
         self.status.setWordWrap(True); layout.addWidget(self.status)
         self.table = QTableWidget(0, 5)
         self.table.setHorizontalHeaderLabels(["簇", "起点 / s", "终点 / s", "时长 / ms", "峰数"])
-        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.Stretch)
+        header.setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(4, QHeaderView.ResizeToContents)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SingleSelection)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
@@ -241,11 +268,17 @@ class ClusterPanel(QWidget):
         self.table.cellClicked.connect(self.select)
         layout.addWidget(self.table)
         buttons = QHBoxLayout(); layout.addLayout(buttons)
-        for label, callback in (("上一簇", lambda: self.navigate(-1)), ("下一簇", lambda: self.navigate(1)),
-                                ("保存当前片段", self.save)):
-            button = QPushButton(label); button.clicked.connect(callback); buttons.addWidget(button)
-        note = QLabel("选择候选后可调整边界；保存后进入筛选记录。* 表示边缘簇。")
-        note.setWordWrap(True); layout.addWidget(note)
+        self.prev_cluster_button = QPushButton(tr("cluster.prev_cluster"))
+        self.prev_cluster_button.clicked.connect(lambda: self.navigate(-1))
+        self.next_cluster_button = QPushButton(tr("cluster.next_cluster"))
+        self.next_cluster_button.clicked.connect(lambda: self.navigate(1))
+        self.save_cluster_button = QPushButton(tr("cluster.save_segment"))
+        set_variant(self.save_cluster_button, "primary")
+        self.save_cluster_button.clicked.connect(self.save)
+        buttons.addWidget(self.prev_cluster_button)
+        buttons.addWidget(self.next_cluster_button)
+        buttons.addWidget(self.save_cluster_button)
+        self.table.setToolTip(tr("cluster.note"))
         self.baseline_mode.currentIndexChanged.connect(lambda index: self.baseline.setEnabled(index == 1))
         self.maximum_mode.currentIndexChanged.connect(lambda index: self.max_amplitude.setEnabled(index == 1))
         for control in (self.scope, self.baseline_mode, self.maximum_mode):
@@ -253,9 +286,58 @@ class ClusterPanel(QWidget):
         for control in (self.baseline, self.amplitude, self.max_amplitude, self.width, self.threshold, self.min_peaks):
             control.valueChanged.connect(self.parameters_changed)
 
+    def _add_form_row(self, form, key, field):
+        label = QLabel(tr(key))
+        self._form_labels[key] = label
+        form.addRow(label, field)
+
+    def _toggle_advanced(self, expanded: bool):
+        self.advanced_box.setVisible(expanded)
+        self.advanced_toggle.setText(tr("cluster.advanced_hide") if expanded else tr("cluster.advanced_show"))
+
+    def retranslate(self):
+        self.previous_file_button.setText(tr("cluster.prev_file"))
+        self.next_file_button.setText(tr("cluster.next_file"))
+        self.file_combo.setPlaceholderText(tr("cluster.no_folder"))
+        self.valid_file_button.setText(tr("cluster.valid"))
+        self.invalid_file_button.setText(tr("cluster.invalid"))
+        self.export_valid_button.setText(tr("cluster.export_valid"))
+        self.advanced_toggle.setText(
+            tr("cluster.advanced_hide") if self.advanced_toggle.isChecked() else tr("cluster.advanced_show")
+        )
+        self.scope.setItemText(0, tr("cluster.scope_full"))
+        self.scope.setItemText(1, tr("cluster.scope_selection"))
+        self.baseline_mode.setItemText(0, tr("cluster.base_auto"))
+        self.baseline_mode.setItemText(1, tr("cluster.base_manual"))
+        self.maximum_mode.setItemText(0, tr("cluster.max_auto"))
+        self.maximum_mode.setItemText(1, tr("cluster.max_manual"))
+        self.table.setHorizontalHeaderLabels([
+            tr("cluster.col_id"), tr("cluster.col_start"), tr("cluster.col_end"),
+            tr("cluster.col_dur"), tr("cluster.col_peaks"),
+        ])
+        self.run_button.setText(tr("cluster.preview"))
+        self.batch_button.setText(tr("cluster.batch"))
+        self.cancel_batch_button.setText(tr("cluster.stop"))
+        self.prev_cluster_button.setText(tr("cluster.prev_cluster"))
+        self.next_cluster_button.setText(tr("cluster.next_cluster"))
+        self.save_cluster_button.setText(tr("cluster.save_segment"))
+        self.table.setToolTip(tr("cluster.note"))
+        for key, label in self._form_labels.items():
+            label.setText(tr(key))
+        if self.window.current_channel is None:
+            self.unit_label.setText(tr("cluster.unit_none"))
+        else:
+            self.refresh_calibration()
+        if self.result is None:
+            self.status.setText(tr("cluster.status_ready"))
+        self.update_samples()
+        self.refresh_file_screening()
+
     @staticmethod
-    def spin(low, high, value, decimals):
+    def spin(low, high, value, decimals, step=None):
         spin = QDoubleSpinBox(); spin.setDecimals(decimals); spin.setRange(low, high)
+        if step is not None:
+            spin.setSingleStep(step)
         spin.setValue(value); spin.setKeyboardTracking(False)
         return spin
 
@@ -309,7 +391,12 @@ class ClusterPanel(QWidget):
         ready = (path is not None and w.session is not None and not self.loading
                  and w.current_path == path and w.current_values is not None
                  and str(path.resolve()) not in w.unreadable_files)
-        self.file_validity_label.setText(f"文件判定：{validity}")
+        validity_display = {
+            "有效": tr("cluster.validity_valid"),
+            "无效": tr("cluster.validity_invalid"),
+            "未判断": tr("cluster.validity_unmarked"),
+        }.get(validity, validity)
+        self.file_validity_label.setText(tr("cluster.validity_label", status=validity_display))
         self.validity_group.setExclusive(False)
         for button, value in ((self.valid_file_button, "有效"), (self.invalid_file_button, "无效")):
             button.setChecked(validity == value)
@@ -321,7 +408,12 @@ class ClusterPanel(QWidget):
             valid_count += status == "有效"
             invalid_count += status == "无效"
         self.file_screening_summary.setText(
-            f"有效 {valid_count}｜无效 {invalid_count}｜未判断 {len(w.files) - valid_count - invalid_count}"
+            tr(
+                "cluster.summary_fmt",
+                valid=valid_count,
+                invalid=invalid_count,
+                unmarked=len(w.files) - valid_count - invalid_count,
+            )
         )
         self.export_valid_button.setEnabled(valid_count > 0 and w.tdms_export_worker is None)
 
@@ -345,30 +437,47 @@ class ClusterPanel(QWidget):
 
     def update_samples(self):
         channel = self.window.current_channel
-        self.window_label.setText(f"{self.width.value() / (1000 * channel.dt):.2f} 点" if channel else "—")
+        self.window_label.setText(tr("cluster.samples_fmt", n=self.width.value() / (1000 * channel.dt)) if channel else "—")
 
     def invalidate(self):
         self.token += 1; self.result = None
         self.table.setRowCount(0)
         self.clear_overlays()
         self.update_buttons()
-        self.status.setText("候选已清空；点击预览重新寻簇。已保存片段不受影响。")
+        self.status.setText(tr("cluster.status_cleared"))
 
     def clear_overlays(self):
         for plot, item in self.overlays: plot.removeItem(item)
         self.overlays.clear()
 
+    def refresh_calibration(self):
+        """Re-apply active instrument profile calibration to the currently loaded channel."""
+        if self.window.current_channel is None:
+            return
+        unit = self.window.current_channel.unit
+        self.to_pa = current_factor(unit)
+        en = get_language() == "en_US"
+        if unit.strip().casefold() in VOLTAGE_UNITS:
+            self.to_pa = get_voltage_to_pa()
+            self.unit_label.setText(
+                f"pA input; raw channel: {unit}; calibration: 1 V = {self.to_pa:g} pA"
+                if en else f"pA 输入；原始通道：{unit}；标定：1 V = {self.to_pa:g} pA"
+            )
+        else:
+            if self.to_pa is not None:
+                self.unit_label.setText(f"pA input; raw channel: {unit}" if en else f"输入使用 pA；原始通道：{unit}")
+            else:
+                self.unit_label.setText(
+                    f"Raw channel: {unit or 'unknown'}; no pA conversion."
+                    if en else f"原始通道：{unit or '未知单位'}；未配置 pA 换算。"
+                )
+        self.update_buttons()
+
     def loaded(self):
         self.loading = False
         self.invalidate()
         unit = self.window.current_channel.unit
-        self.to_pa = current_factor(unit)
-        if unit.strip().casefold() in VOLTAGE_UNITS:
-            self.to_pa = VOLTAGE_TO_PA
-            self.unit_label.setText(f"pA 输入；原始通道：{unit}；标定：1 V = 1000 pA")
-        else:
-            self.unit_label.setText(f"输入使用 pA；原始通道：{unit}" if self.to_pa is not None else
-                                    f"原始通道：{unit or '未知单位'}；未配置 pA 换算。")
+        self.refresh_calibration()
         self.unit_label.setWordWrap(True)
         self.restoring_parameters = True
         if unit != self.unit:
