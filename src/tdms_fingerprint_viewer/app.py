@@ -4,30 +4,32 @@ import sys
 
 import pyqtgraph as pg
 from PySide6.QtCore import QLocale, Qt
-from PySide6.QtGui import QFont, QFontDatabase
 from PySide6.QtWidgets import QApplication
 
 from .main_window import APP_NAME, MainWindow
+from .theme import apply_app_theme, fade_in_window
 
 
 def configure_chinese_font(app):
-    for path in ("C:/Windows/Fonts/msyh.ttc", "C:/Windows/Fonts/simhei.ttf"):
-        font_id = QFontDatabase.addApplicationFont(path)
-        if font_id >= 0:
-            families = QFontDatabase.applicationFontFamilies(font_id)
-            if families:
-                app.setFont(QFont(families[0], 9)); return
-    app.setFont(QFont("Microsoft YaHei UI", 9))
+    """Kept for compatibility: the UI font is now configured by the theme.
+
+    The previous implementation registered the ~20 MB ``msyh.ttc`` with
+    ``QFontDatabase.addApplicationFont`` on every start, although the font is
+    already installed system-wide. Using family fallbacks avoids that cost.
+    """
+    apply_app_theme(app)
 
 
 def main():
     QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME); app.setOrganizationName("TDMSViewerPortable"); app.setStyle("Fusion")
-    configure_chinese_font(app)
+    apply_app_theme(app)
     QLocale.setDefault(QLocale(QLocale.Chinese, QLocale.China))
-    pg.setConfigOptions(antialias=False, foreground="#F4F7FA", background="#05070A")
-    window = MainWindow(); window.show()
+    pg.setConfigOptions(antialias=False, foreground="#E7ECEA", background="#0D1110")
+    window = MainWindow()
+    fade_in_window(window, 280)
+    window.show()
     return app.exec()
 
 

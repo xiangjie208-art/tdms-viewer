@@ -3,7 +3,8 @@ setlocal
 set "APP_ROOT=%~dp0"
 set "PYTHONW="
 
-if exist "%APP_ROOT%runtime\pythonw.exe" set "PYTHONW=%APP_ROOT%runtime\pythonw.exe"
+if exist "%APP_ROOT%.venv\Scripts\pythonw.exe" set "PYTHONW=%APP_ROOT%.venv\Scripts\pythonw.exe"
+if not defined PYTHONW if exist "%APP_ROOT%runtime\pythonw.exe" set "PYTHONW=%APP_ROOT%runtime\pythonw.exe"
 if not defined PYTHONW if exist "D:\anaconda\pythonw.exe" set "PYTHONW=D:\anaconda\pythonw.exe"
 if not defined PYTHONW for /f "delims=" %%P in ('where pythonw.exe 2^>nul') do if not defined PYTHONW set "PYTHONW=%%P"
 

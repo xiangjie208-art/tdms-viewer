@@ -29,4 +29,13 @@ The release workflow builds on a clean Windows runner, uploads artifacts, and cr
 
 ## Code signing
 
-Unsigned executables may trigger SmartScreen or antivirus warnings. For a wider public release, obtain an Authenticode certificate, store it as protected GitHub secrets, sign both the application executable and installer, and timestamp the signatures before publishing.
+Unsigned executables may trigger Windows SmartScreen or antivirus warnings. `scripts/build_windows.ps1` and `.github/workflows/release-windows.yml` include built-in optional Authenticode signing for both `TDMS-Viewer.exe` and `TDMS-Viewer-Setup-x64.exe` (signed before computing `SHA256SUMS.txt`).
+
+To enable signing in GitHub Actions:
+
+1. Obtain an Authenticode certificate (for open-source projects, [SignPath Foundation](https://signpath.org/) provides free code signing, or use an OV/EV certificate from a CA).
+2. Encode the `.pfx` certificate as base64 and add these repository secrets in GitHub Settings → Secrets and variables → Actions:
+   - `WINDOWS_CERT_PFX_BASE64`: base64-encoded `.pfx` file contents
+   - `WINDOWS_CERT_PASSWORD`: certificate password (if protected)
+   - `WINDOWS_TIMESTAMP_URL` (optional): RFC 3161 timestamp server URL (defaults to `http://timestamp.digicert.com`)
+3. When these secrets are absent, the release workflow still succeeds and produces unsigned builds.

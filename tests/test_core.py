@@ -6,6 +6,7 @@ from nptdms import ChannelObject, TdmsWriter
 from tdms_fingerprint_viewer.core import (
     amplitude_spectrum,
     discover_tdms,
+    estimate_trace_noise,
     load_trace,
     minmax_envelope,
     trace_statistics,
@@ -44,6 +45,19 @@ def test_minmax_envelope_and_statistics():
     stats = trace_statistics(np.array([-2.0, 1.0, 4.0]))
     assert stats["mean"] == 1.0
     assert stats["ptp"] == 6.0
+
+
+def test_estimate_trace_noise_uses_finite_native_samples_and_resists_peaks():
+    values = np.array([10., 9., 11., 1000., 10., 11., 9., 10., np.nan, np.inf, -np.inf])
+    original = values.copy()
+
+    assert estimate_trace_noise(values) == (10., 1.4826)
+    np.testing.assert_array_equal(values, original)
+
+
+def test_estimate_trace_noise_requires_enough_samples_and_positive_noise():
+    assert estimate_trace_noise(np.array([1., np.nan, 2.])) is None
+    assert estimate_trace_noise(np.array([0., 0., 0., 0., 100.])) is None
 
 
 def test_load_trace_reads_tdms_metadata(tmp_path: Path):

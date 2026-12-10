@@ -35,6 +35,31 @@ $portableDir = Join-Path $distPath 'TDMS-Viewer'
 Copy-Item -LiteralPath README.md, README_EN.md, LICENSE, packaging\PORTABLE_README.txt -Destination $portableDir -Force
 New-Item -ItemType Directory -Path (Join-Path $portableDir 'user_data') -Force | Out-Null
 
+function Invoke-CodeSign {
+    param([string]$TargetPath)
+    if (-not $env:SIGN_CERT_PFX_PATH -or -not (Test-Path -LiteralPath $env:SIGN_CERT_PFX_PATH)) {
+        return
+    }
+    $signtool = Get-Command signtool.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
+    if (-not $signtool) {
+        $signtool = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe' -ErrorAction SilentlyContinue |
+            Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+    }
+    if (-not $signtool) {
+        throw 'SIGN_CERT_PFX_PATH is set, but signtool.exe was not found.'
+    }
+    $timestampUrl = if ($env:SIGN_TIMESTAMP_URL) { $env:SIGN_TIMESTAMP_URL } else { 'http://timestamp.digicert.com' }
+    $args = @('sign', '/fd', 'SHA256', '/tr', $timestampUrl, '/td', 'SHA256', '/f', $env:SIGN_CERT_PFX_PATH)
+    if ($env:SIGN_CERT_PASSWORD) {
+        $args += @('/p', $env:SIGN_CERT_PASSWORD)
+    }
+    $args += $TargetPath
+    & $signtool @args
+    if ($LASTEXITCODE -ne 0) { throw "signtool failed for $TargetPath" }
+}
+
+Invoke-CodeSign (Join-Path $portableDir 'TDMS-Viewer.exe')
+
 $versionOutput = & $python -c "from tdms_fingerprint_viewer import __version__; print(__version__)"
 if ($LASTEXITCODE -ne 0) { throw 'Failed to read the application version.' }
 $version = $versionOutput.Trim()
@@ -59,6 +84,10 @@ if (-not $SkipInstaller) {
         $isccArguments += 'packaging\windows_installer.iss'
         & $iscc @isccArguments
         if ($LASTEXITCODE -ne 0) { throw 'Inno Setup compiler failed.' }
+        $installerPath = Join-Path $releasePath 'TDMS-Viewer-Setup-x64.exe'
+        if (Test-Path -LiteralPath $installerPath) {
+            Invoke-CodeSign $installerPath
+        }
     } else {
         Write-Warning 'Inno Setup 6 was not found; installer build skipped.'
     }

@@ -2,7 +2,15 @@
 
 All notable changes are documented here. This project follows semantic versioning.
 
-## [Unreleased]
+## [2.14.0] - 2026-12-11
+
+- Redesigned the workspace into a full-height sliding left sidebar + right signal canvas (defaulting to a 1:1 overview/detail split with the spectrum panel hidden until needed, plus one-click Signal Focus mode and smooth sidebar slide animation).
+- Unified light and dark themes with a lab-paper & deep-teal palette, flat hairline-divided sidebar groups, TFA-style segmented controls, top-right circular radial theme transition, and publication-grade 4-sided enclosed plot axes with `Current (nA)` scaling and black daylight waveforms.
+- Added configurable instrument calibration profiles (presets, custom `V -> pA` gain, JSON import/export) replacing hardcoded `1 V = 1000 pA` calibration.
+- Added an empty-state welcome view with recent folders, drag-and-drop folder/TDMS/session opening, hidden idle progress bar, and left double-click auto-fit on all plots.
+- Added full live Chinese / English (`zh_CN` / `en_US`) UI switching across all tabs, controls, dialogs, and plots.
+- Added optional Authenticode code-signing hooks to the Windows build script and GitHub Actions release workflow.
+- Added SNR threshold previews, 25-band analysis dialog, faster multithreaded SciPy FFT/Welch computation, cached file keys, and bulk CSV exports.
 
 ## [2.13.0] - 2026-10-20
 

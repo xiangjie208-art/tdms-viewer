@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
 
 from .dataset_export import DatasetSource, build_ml_dataset, discover_dataset_sources
 from .widgets import WheelSafeDoubleSpinBox
+from .theme import install_dialog_fade, set_variant
 
 
 class DatasetBuildSignals(QObject):
@@ -93,7 +94,9 @@ class DatasetDialog(QDialog):
         return widget, line, button
 
     def _build_ui(self):
+        install_dialog_fade(self)
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 16, 18, 14); layout.setSpacing(10)
         form = QFormLayout()
         root_row, self.root_edit, self.root_button = self._path_row("选择…", self.choose_root)
         output_row, self.output_edit, self.output_button = self._path_row("选择…", self.choose_output_parent)
@@ -102,7 +105,7 @@ class DatasetDialog(QDialog):
         layout.addLayout(form)
 
         help_label = QLabel("每个一级子文件夹对应一个分子来源；可以编辑标签，将多个文件夹合并为同一类别。")
-        help_label.setWordWrap(True)
+        help_label.setWordWrap(True); help_label.setObjectName("Muted")
         layout.addWidget(help_label)
 
         self.source_table = QTableWidget(0, 5, self)
@@ -145,6 +148,7 @@ class DatasetDialog(QDialog):
         self.stop_button = QPushButton("停止", self)
         self.stop_button.setEnabled(False)
         self.build_button = QPushButton("制作数据集", self)
+        set_variant(self.build_button, "primary")
         self.close_button = QPushButton("关闭", self)
         self.stop_button.clicked.connect(self.stop_build)
         self.build_button.clicked.connect(self.start_build)
